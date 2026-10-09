@@ -1370,7 +1370,7 @@ constexpr auto fx_try_scale2(const boost::int128::uint128_t& sig, const int e, c
     return true;
 }
 
-// x (1 + x^2 R(x^2)) for 0 < |x| < 0.1, as atanh, with c the coefficients of 1 + t R(t): a first try in one
+// x (1 + x^2 R(x^2)) for 0 < |x| < 0.1, as asin and atanh, with c the coefficients of 1 + t R(t): a first try in one
 // word, and for decimal128_t in two words for |x| < 1/64, then the result for |x| < 1/256. false for a larger |x|.
 template <typename T, std::size_t M>
 BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_odd_series_small(const boost::int128::uint128_t& sig, const int e, const bool neg, const fx<3> (&c)[M], T& out) noexcept -> bool
@@ -1432,10 +1432,10 @@ BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_odd_series_small(const boost::int12
 }
 
 // acosh(1 + w) = sqrt(2w) * S(t) rounded once for an exact w = ws * 10^e < 2^-15, with t = w/2 and the series
-// S(t) = 1 - t/6 + 3t^2/40 - ... of the coefficients of asinh. The root takes 2w = q * 10^(ek + nk) with q in
-// [0.01, 1): the exponent ek is even, so that 10^(ek/2) is exact, and nk, the digit count of 2w rounded up to an even
-// count, puts q in that range.
-template <typename T>
+// S(t) = 1 - t/6 + 3t^2/40 - ... of the coefficients of asinh, or without Alt acos(1 - w), whose series has the same
+// coefficients with + signs. The root takes 2w = q * 10^(ek + nk) with q in [0.01, 1): the exponent ek is even, so that
+// 10^(ek/2) is exact, and nk, the digit count of 2w rounded up to an even count, puts q in that range.
+template <typename T, bool Alt>
 constexpr auto fx_near_one_round(const boost::int128::uint128_t& ws, const int e) noexcept -> T
 {
     constexpr int words {fx_words(precision_v<T>)};
@@ -1455,7 +1455,7 @@ constexpr auto fx_near_one_round(const boost::int128::uint128_t& ws, const int e
     const auto t {fx_shr(fx_from_decimal<words>(ws, -e), 1U)};
     bool neg {false};
     int exp10 {};
-    const auto digits {fx_wide_digits(fx_widen(fx_mul(root, fx_series<true, terms, 4U, 8U>(t, fx_table::asinh_coeff))), neg, exp10, (ek + nk) / 2)};
+    const auto digits {fx_wide_digits(fx_widen(fx_mul(root, fx_series<Alt, terms, 4U, 8U>(t, fx_table::asinh_coeff))), neg, exp10, (ek + nk) / 2)};
     BOOST_DECIMAL_IF_CONSTEXPR (words == 3)
     {
         // Next to a rounding boundary, for 2w = r^2 * 10^ek: r * 10^(ek/2) is an exact lead term, and the rest
@@ -1468,9 +1468,9 @@ constexpr auto fx_near_one_round(const boost::int128::uint128_t& ws, const int e
             {
                 const int nr {num_digits(r1)};
                 int a {};
-                const auto g {fx_shr(fx_mul(fx_lead_t<words>(ws, -e, a), fx_horner_range<true>(t, fx_table::asinh_coeff, 1U, terms, fx<words> {})), 1U)};
+                const auto g {fx_shr(fx_mul(fx_lead_t<words>(ws, -e, a), fx_horner_range<Alt>(t, fx_table::asinh_coeff, 1U, terms, fx<words> {})), 1U)};
                 const auto m {r1 * pow10(static_cast<boost::int128::uint128_t>(37 - nr))};
-                return fx_round<T>(static_cast<fx_digits_t<words>>(fx_lead_digits(m, g, a, true)), ek / 2 - (37 - nr), false);
+                return fx_round<T>(static_cast<fx_digits_t<words>>(fx_lead_digits(m, g, a, Alt)), ek / 2 - (37 - nr), false);
             }
         }
     }
