@@ -68,7 +68,7 @@ constexpr auto acosh_fixed(const T x) noexcept -> T
         }
         if (w * 32768U < one)
         {
-            return fx_near_one_round<T>(w, e);
+            return fx_near_one_round<T, true>(w, e);
         }
     }
 
