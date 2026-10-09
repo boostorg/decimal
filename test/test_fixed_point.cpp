@@ -559,6 +559,35 @@ void test_log_errors()
     }
 }
 
+// The same for log1p_fixed: one word for decimal64_t with x >= 0.11 or x <= -0.1, and for decimal128_t two words
+// for |x| >= 1/64, with half the limit below 0.1, and three words for |x| >= 1/256
+void test_log1p_errors()
+{
+    using namespace detail::log_detail;
+    for (int i {}; i < 400; ++i)
+    {
+        const bool neg {(next_word() & 1U) != 0U};
+        const auto s16 {next_sig(16)};
+        const int e16 {i % 3 == 0 ? next_exp(-17, -14) : next_exp(-17, 369)};
+        if (!(neg && e16 + 16 > 0) && detail::decimal_at_least(s16, e16, 16, neg ? 10U : 11U, 0))
+        {
+            test_wide_error({neg ? "log1p of -x" : "log1p", s16, e16}, log1p_wide<1>(s16, e16, neg, 16), log1p_wide<5>(s16, e16, neg, 16), -9.1, 1.1);
+        }
+        const auto s34 {next_sig(34)};
+        const int e34 {i % 3 == 0 ? next_exp(-37, -32) : next_exp(-37, 6111)};
+        if (!(neg && e34 + 34 > 0) && !detail::decimal_tiny(s34, e34))
+        {
+            const auto ref {log1p_wide<5>(s34, e34, neg, 34)};
+            if (!detail::decimal_tiny(s34, e34, 64U))
+            {
+                const double w {e34 + 34 < 0 ? 32.0 : 64.0};
+                test_wide_error({neg ? "log1p of -x" : "log1p", s34, e34}, log1p_wide<2>(s34, e34, neg, 34), ref, -w, w);
+            }
+            test_wide_error({neg ? "log1p of -x" : "log1p", s34, e34}, log1p_wide<3>(s34, e34, neg, 34), ref, -64.0, 64.0);
+        }
+    }
+}
+
 template <int N>
 void test_words()
 {
@@ -587,5 +616,6 @@ int main()
     test_round_tiny_all();
     test_log_tables();
     test_log_errors();
+    test_log1p_errors();
     return boost::report_errors();
 }

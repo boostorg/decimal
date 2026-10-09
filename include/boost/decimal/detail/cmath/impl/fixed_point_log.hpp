@@ -141,8 +141,9 @@ constexpr auto log_factor(const log_base base) noexcept -> fx<N>
     return base == log_base::ten ? fx_top<N>(fx_table::log10_e_wide) : fx_top<N>(fx_table::log2_e_wide);
 }
 
-// sig * 10^-k for sig * 10^-k < 1: from fx_from_decimal, or in N > 3 words for k <= 38 as sig * 2^(64N - 2) divided by
-// 10^k in two steps of at most 10^19, whose floors give the floor of the whole quotient
+// sig * 10^-k for sig < 2^127 and sig * 10^-k < 1: from fx_from_decimal, or in N > 3 words as sig * 2^(64N - 2)
+// divided by 10^k in steps of at most 10^19, whose floors give the floor of the whole quotient. For k > 133, 10^k is
+// above sig * 2^(64N - 2) < 2^445 and the floor is 0.
 template <int N, std::enable_if_t<(N <= 3), bool> = true>
 constexpr auto log_from_decimal(const boost::int128::uint128_t& sig, const int k) noexcept -> fx<N>
 {
@@ -152,14 +153,20 @@ constexpr auto log_from_decimal(const boost::int128::uint128_t& sig, const int k
 template <int N, std::enable_if_t<(N > 3), bool> = true>
 constexpr auto log_from_decimal(const boost::int128::uint128_t& sig, const int k) noexcept -> fx<N>
 {
+    static_assert(N <= 5, "sig * 2^(64N - 2) is below 10^134");
+    BOOST_DECIMAL_ASSERT((sig.high >> 63U) == 0U);
+
     std::uint64_t a[static_cast<std::size_t>(N + 2)] {};
+    if (k > 133)
+    {
+        return fx_low<N>(a);
+    }
     a[N - 1] = sig.low << 62U;
     a[N] = (sig.low >> 2U) | (sig.high << 62U);
     a[N + 1] = sig.high >> 2U;
-    const int k1 {k < 19 ? k : 19};
-    for (int step {}; step < 2; ++step)
+    for (int left {k}; left > 0; left -= 19)
     {
-        const auto d {pow10(static_cast<std::uint64_t>(step == 0 ? k1 : k - k1))};
+        const auto d {pow10(static_cast<std::uint64_t>(left < 19 ? left : 19))};
         std::uint64_t rem {};
         for (int i {N + 1}; i >= 0; --i)
         {

@@ -1069,6 +1069,14 @@ constexpr auto fx_wide_int(const std::uint64_t n) noexcept -> fx_wide<N>
     return r;
 }
 
+// u * 2^s in [1, 2) for u in [0.1, 1)
+template <int N>
+constexpr auto fx_normalize(const fx<N>& u, unsigned& s) noexcept -> fx<N>
+{
+    s = static_cast<unsigned>(countl_zero(u.w[N - 1]) - 1);
+    return fx_shl(u, s);
+}
+
 // |r| as digits * 10^exp10, and neg flipped by the sign of r. |r| > 0 has 37 or 38 digits (18 or 19 for one word)
 // from the integer part and the fraction times 10 while it is below 0.1
 template <int N>
@@ -1189,6 +1197,20 @@ constexpr auto decimal_at_least(const boost::int128::uint128_t& sig, const int e
 constexpr auto decimal_tiny(const boost::int128::uint128_t& sig, const int e, const unsigned d = 256U) noexcept -> bool
 {
     return e < 0 && (e < -38 || sig * d < pow10(static_cast<boost::int128::uint128_t>(-e)));
+}
+
+// For decimal128_t, sig * 10^e * s with s in two words, rounded once in out away from a rounding boundary with a
+// window of w units of 38 digits, where the result is not subnormal
+template <typename T>
+constexpr auto fx_try_scale2(const boost::int128::uint128_t& sig, const int e, const fx<2>& s, const bool neg, const std::uint64_t w, T& out) noexcept -> bool
+{
+    const auto d {fx_scale(sig * 10000U, s)};
+    if (e + 1 < etiny_v<T> || fx_near_boundary(d, w))
+    {
+        return false;
+    }
+    out = fx_round<T>(static_cast<fx_digits_t<2>>(d), e - 4, neg);
+    return true;
 }
 
 #ifdef _MSC_VER
