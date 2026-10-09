@@ -549,6 +549,43 @@ constexpr auto fx_sqrt(const fx<N>& d) noexcept -> fx<N>
     return fx_shr(fx_mul(m, fx_rsqrt(m)), k);
 }
 
+// a * 2^s, truncated, for any s and a * 2^s < 4
+template <int N>
+constexpr auto fx_shift(const fx<N>& a, const int s) noexcept -> fx<N>
+{
+    // |s| in unsigned, as -s overflows for INT_MIN
+    const unsigned u {s < 0 ? 0U - static_cast<unsigned>(s) : static_cast<unsigned>(s)};
+    const auto q {static_cast<int>(u / 64U)};
+    const unsigned b {u % 64U};
+    fx<N> r {};
+    for (int i {}; i < N; ++i)
+    {
+        const int j {s < 0 ? i + q : i - q};
+        r.w[i] = (j >= 0 && j < N) ? a.w[j] : 0U;
+    }
+    if (b == 0U)
+    {
+        return r;
+    }
+    return s < 0 ? fx_shr(r, b) : fx_shl(r, b);
+}
+
+// The count of leading zero bits, 64N for zero
+template <int N>
+constexpr auto fx_countl_zero(const fx<N>& a) noexcept -> int
+{
+    int n {};
+    for (int i {N - 1}; i >= 0; --i)
+    {
+        if (a.w[i] != 0U)
+        {
+            return n + countl_zero(a.w[i]);
+        }
+        n += 64;
+    }
+    return n;
+}
+
 // a < b
 template <int N>
 constexpr auto fx_less(const fx<N>& a, const fx<N>& b) noexcept -> bool
@@ -1221,6 +1258,10 @@ constexpr auto fx_wide_round(const fx_wide<N>& r, bool neg, const int e10 = 0) n
     return fx_round<T>(digits, exp10, neg);
 }
 
+// For decimal128_t, the window of the next 64 bits of the fraction below the digits of a three-word result, in which a
+// wider step decides the rounding: 2^-16 units of the digits, far above the error of three words
+constexpr std::uint64_t fx_wide_window {UINT64_C(1) << 48U};
+
 // Whether digits of 37 to 39 digits can be next to a rounding boundary of decimal128_t, with an error below w units of
 // rest, the next 64 bits of the fraction below the digits: only where the digits are next to a boundary
 constexpr auto fx_near_rounding(const boost::int128::uint128_t& digits, const std::uint64_t rest, const std::uint64_t w) noexcept -> bool
@@ -1283,6 +1324,24 @@ constexpr auto fx_wide_try_round(const fx_wide<1>& r, bool neg, T& out, const un
     int exp10 {};
     const auto digits {fx_wide_digits(r, neg, exp10)};
     return fx_try_round(digits, exp10, neg, (pow10(static_cast<std::uint64_t>(-exp10)) >> (62U - bits)) + 2U, out);
+}
+
+// The same for r >= 0.1 without a sign from its word: a wide r in memory stalls the loads after its stores
+template <typename T>
+constexpr auto fx_unsigned_try_round(const fx<1>& r, const bool neg, T& out, const unsigned bits = 6U) noexcept -> bool
+{
+    const std::uint64_t whole {r.w[0] >> 62U};
+    const int s10 {whole == 0U ? 19 : 18};
+    const auto scale {pow10(static_cast<std::uint64_t>(s10))};
+    const auto low {(static_cast<boost::int128::uint128_t>(scale) * (r.w[0] & ((UINT64_C(1) << 62U) - 1U))) >> 62U};
+    return fx_try_round(whole * scale + low.low, -s10, neg, (scale >> (62U - bits)) + 2U, out);
+}
+
+// The same in two words
+template <typename T>
+constexpr auto fx_unsigned_try_round(const fx<2>& r, const bool neg, T& out, const unsigned bits = 6U) noexcept -> bool
+{
+    return fx_wide_try_round(fx_widen(r), neg, out, bits);
 }
 
 // x = sig * 10^e with p digits is at least c * 10^(n - 2), for 10 <= c < 100
