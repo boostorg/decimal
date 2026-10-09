@@ -588,6 +588,30 @@ void test_log1p_errors()
     }
 }
 
+// The same for atanh_fixed: one word for decimal64_t with |x| >= 0.1, and for decimal128_t two words for
+// |x| >= 1/64, with a quarter of the limit below 0.1, and three words for |x| >= 1/256
+void test_atanh_errors()
+{
+    using namespace detail::log_detail;
+    for (int i {}; i < 400; ++i)
+    {
+        const auto s16 {next_sig(16)};
+        test_wide_error({"atanh", s16, -16}, atanh_ln<1>(s16, -16), atanh_ln<5>(s16, -16), -5.6, 0.0);
+        const auto s34 {next_sig(34)};
+        const int e34 {next_exp(-37, -34)};
+        if (!detail::decimal_tiny(s34, e34))
+        {
+            const auto ref {atanh_ln<5>(s34, e34)};
+            if (!detail::decimal_tiny(s34, e34, 64U))
+            {
+                const double w {e34 + 34 < 0 ? 32.0 : 128.0};
+                test_wide_error({"atanh", s34, e34}, atanh_ln<2>(s34, e34), ref, -w, w);
+            }
+            test_wide_error({"atanh", s34, e34}, atanh_ln<3>(s34, e34), ref, -128.0, 128.0);
+        }
+    }
+}
+
 template <int N>
 void test_words()
 {
@@ -617,5 +641,6 @@ int main()
     test_log_tables();
     test_log_errors();
     test_log1p_errors();
+    test_atanh_errors();
     return boost::report_errors();
 }
