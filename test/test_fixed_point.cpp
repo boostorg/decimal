@@ -5,6 +5,7 @@
 // Checks the shared fixed-point operations against schoolbook arithmetic on 32-bit digits
 
 #include <boost/decimal.hpp>
+#include <boost/decimal/detail/cmath/impl/fixed_point_log.hpp>
 #include <boost/core/lightweight_test.hpp>
 #include <cstdint>
 
@@ -206,6 +207,41 @@ void test_near_boundary()
     }
 }
 
+// fx_near_rounding with the next 64 bits of the fraction: open only at a digit rest of 0 with a fraction below w, or at
+// m - 1 with a fraction above ~w. The digits have 37, 38 and 39 digits, at the smallest and the largest of each count,
+// which is below 2^128 for 39 digits.
+void test_near_rounding()
+{
+    const std::uint64_t ms[3] {UINT64_C(500), UINT64_C(5000), UINT64_C(50000)};
+    const std::uint64_t w {UINT64_C(1) << 40U};
+    for (int len {}; len < 3; ++len)
+    {
+        const auto m {ms[len]};
+        const uint128_t low {detail::pow10(static_cast<uint128_t>(36 + len))};
+        const uint128_t top {len < 2 ? low * 10U : (std::numeric_limits<uint128_t>::max)() / m * m};
+        const uint128_t bases[2] {low, top - m};
+        for (const auto base : bases)
+        {
+            BOOST_TEST(detail::fx_near_rounding(base, w - 1U, w));
+            BOOST_TEST(!detail::fx_near_rounding(base, w, w));
+            BOOST_TEST(detail::fx_near_rounding(base, 0U, w));
+            BOOST_TEST(detail::fx_near_rounding(base + m - 1U, ~w + 1U, w));
+            BOOST_TEST(!detail::fx_near_rounding(base + m - 1U, ~w, w));
+            BOOST_TEST(detail::fx_near_rounding(base + m - 1U, UINT64_MAX, w));
+            BOOST_TEST(!detail::fx_near_rounding(base + 1U, 0U, w));
+            BOOST_TEST(!detail::fx_near_rounding(base + m - 2U, UINT64_MAX, w));
+        }
+    }
+
+    // The window units at the limits of the exponent: 2 at k = 0, and 10^38 * 2^(bits - 126) times 10^(k - 38) above 38
+    BOOST_TEST_EQ(detail::fx_error_units(0, 6U), 2U);
+    BOOST_TEST_EQ(detail::fx_error_units(37, 6U), static_cast<std::uint64_t>(detail::pow10(static_cast<uint128_t>(37)) >> 120U) + 2U);
+    const auto u38 {static_cast<std::uint64_t>(detail::pow10(static_cast<uint128_t>(38)) >> 73U) + 1U};
+    BOOST_TEST_EQ(detail::fx_error_units(38, 53U), u38 + 1U);
+    BOOST_TEST_EQ(detail::fx_error_units(41, 53U), u38 * 1000U + 1U);
+    BOOST_TEST(u38 * 1000U > u38);
+}
+
 // fx_round takes a sig that truncates an inexact value, so the rest of a digit string is never exactly zero or a half
 template <typename T>
 void test_round(const rounding_mode mode, const uint128_t& q, const int digits, const unsigned rest_case, const bool neg)
@@ -291,6 +327,102 @@ void test_round_tiny_all()
 }
 
 template <int N>
+auto same(const fx<N>& a, const fx<N>& b) -> bool
+{
+    for (int i {}; i < N; ++i)
+    {
+        if (a.w[i] != b.w[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The top M words of v, rounded down, or to nearest with half a unit of these words more
+template <int M, int N>
+auto top(fx<N> v, const bool nearest = false) -> fx<M>
+{
+    if (nearest)
+    {
+        fx<N> half {};
+        half.w[N - M - 1] = UINT64_C(1) << 63U;
+        v = detail::fx_add(v, half);
+    }
+    return detail::fx_top<M>(v);
+}
+
+// ln(one / r[i]) from the series of the five-word value, rounded down
+template <std::size_t M>
+void test_log_table(const std::uint32_t (&r)[M], const fx<3> (&l)[M], const std::uint64_t one)
+{
+    for (std::size_t i {}; i < M; ++i)
+    {
+        BOOST_TEST(same(top<3>(detail::log_detail::log_atanh_ratio<5>(one - r[i], one + r[i])), l[i]));
+    }
+}
+
+// The tables of log are the series values of the five-word path: rounded down, and to nearest for the third step
+void test_log_tables()
+{
+    using namespace detail::log_detail;
+    using table = detail::fx_table;
+
+    // Each factor is the smallest that keeps the product of its step at 1 or more
+    for (std::uint64_t i {}; i < 16U; ++i)
+    {
+        BOOST_TEST_EQ(table::log_r1[i], (UINT64_C(4096) + 15U + i) / (16U + i));
+        BOOST_TEST_EQ(table::log_r2[i], (UINT64_C(16777216) + 255U + i) / (256U + i));
+    }
+    test_log_table(table::log_r1, table::log_l1, UINT64_C(1) << 8U);
+    test_log_table(table::log_r2, table::log_l2, UINT64_C(1) << 16U);
+    // The third step has its factors as the difference from 2^24, and a table for each word of its values, which are
+    // rounded to nearest. The factor is the ceiling (2^40 - 1) / (2^16 + k) + 1: with 2^40 + 2^16 - 1 + k in the
+    // numerator, GCC 9 for ARM64 addresses the tables from that sum, with an offset that the linker cannot reach.
+    for (std::size_t k {}; k < 256U; ++k)
+    {
+        const std::uint64_t r {(UINT64_C(1) << 24U) - table::log_d3[k]};
+        BOOST_TEST_EQ(r, ((UINT64_C(1) << 40U) - 1U) / (65536U + k) + 1U);
+        BOOST_TEST_EQ(log_r3(k), r);
+        const detail::fx<3> l {{table::log_l3_w0[k], table::log_l3_w1[k], table::log_l3_w2[k]}};
+        BOOST_TEST(same(top<3>(log_atanh_ratio<5>((UINT64_C(1) << 24U) - r, (UINT64_C(1) << 24U) + r), true), l));
+        BOOST_TEST(same(log_l3<3>(k), l));
+        BOOST_TEST(same(log_l3<2>(k), top<2>(l)));
+        BOOST_TEST_EQ(log_l3<1>(k).w[0], l.w[2]);
+    }
+
+    // ln 2 = 2 atanh(1/3) and ln 10 = 3 ln 2 + 2 atanh(1/9), 1 / ln 10 = (1 / (ln 10 / 2)) / 2 and
+    // 1 / ln 2 = 2 / (2 ln 2) from a division of a divisor in [1, 2), in six words
+    const auto ln2 {log_atanh_ratio<6>(1U, 3U)};
+    const auto ln10 {detail::fx_add(detail::fx_mul_small(ln2, 3U), log_atanh_ratio<6>(1U, 9U))};
+    const auto log10_e {detail::fx_shr(detail::fx_recip(detail::fx_shr(ln10, 1U)), 1U)};
+    const auto log2_e {detail::fx_shl(detail::fx_recip(detail::fx_shl(ln2, 1U)), 1U)};
+    BOOST_TEST(same(ln2, table::ln2_wide));
+    BOOST_TEST(same(ln10, table::ln10_wide));
+    BOOST_TEST(same(log10_e, table::log10_e_wide));
+    BOOST_TEST(same(log2_e, table::log2_e_wide));
+    BOOST_TEST(same(detail::fx_mul(ln2, log10_e), table::log10_2_wide));
+    BOOST_TEST(same(detail::fx_mul(ln10, log2_e), table::log2_10_wide));
+    BOOST_TEST(same(top<4>(ln2), table::ln2));
+    BOOST_TEST(same(top<4>(ln10), table::ln10));
+    BOOST_TEST(same(top<4>(log10_e), table::log10_e));
+    BOOST_TEST(same(top<3>(log2_e), table::log2_e));
+    BOOST_TEST(same(top<4>(table::log10_2_wide), table::log10_2));
+    BOOST_TEST(same(top<4>(table::log2_10_wide), table::log2_10));
+    BOOST_TEST(same(log_factor<5>(log_base::ten), top<5>(log10_e)));
+    BOOST_TEST(same(log_factor<5>(log_base::two), top<5>(log2_e)));
+
+    for (std::uint64_t n {1}; n < 12U; ++n)
+    {
+        BOOST_TEST(same(detail::fx_ratio<3>(1U, n + 1U), table::log_inv[n]));
+    }
+    for (std::uint64_t n {1}; n < 12U; ++n)
+    {
+        BOOST_TEST(same(detail::fx_ratio<3>(1U, 2U * n + 1U), table::inv_odd[n]));
+    }
+}
+
+template <int N>
 void test_words()
 {
     test_mul<N>();
@@ -308,6 +440,7 @@ int main()
     test_words<4>();
     test_words<5>();
     test_near_boundary();
+    test_near_rounding();
     test_round_all<decimal32_t>();
     test_round_all<decimal64_t>();
     test_round_all<decimal128_t>();
@@ -315,5 +448,6 @@ int main()
     test_round_all<decimal_fast64_t>();
     test_round_all<decimal_fast128_t>();
     test_round_tiny_all();
+    test_log_tables();
     return boost::report_errors();
 }

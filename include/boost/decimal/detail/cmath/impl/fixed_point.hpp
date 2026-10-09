@@ -8,6 +8,8 @@
 #include <boost/decimal/fwd.hpp>
 #include <boost/decimal/detail/config.hpp>
 #include <boost/decimal/detail/int128.hpp>
+#include <boost/decimal/detail/countl.hpp>
+#include <boost/decimal/detail/integer_search_trees.hpp>
 #include <boost/decimal/detail/power_tables.hpp>
 #include <boost/decimal/detail/attributes.hpp>
 #include <boost/decimal/detail/fenv_rounding.hpp>
@@ -199,9 +201,7 @@ constexpr auto fx_int(const std::uint64_t n) noexcept -> fx<N>
 template <int N>
 constexpr auto fx_one() noexcept -> fx<N>
 {
-    fx<N> r {};
-    r.w[N - 1] = UINT64_C(1) << 62U;
-    return r;
+    return fx_int<N>(1U);
 }
 
 template <int N>
@@ -258,7 +258,14 @@ constexpr auto fx_mul(const fx<N> a, const fx<N> b) noexcept -> std::enable_if_t
 }
 
 template <int N>
-BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_mul(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N >= 3), fx<N>>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_mul(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N == 3), fx<N>>
+{
+    return fx_mul_body(a, b);
+}
+
+// More words are for a last step that is rare: one copy of the code
+template <int N>
+BOOST_DECIMAL_NO_INLINE constexpr auto fx_mul(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N > 3), fx<N>>
 {
     return fx_mul_body(a, b);
 }
@@ -287,7 +294,14 @@ constexpr auto fx_sub(const fx<N> a, const fx<N> b) noexcept -> std::enable_if_t
 }
 
 template <int N>
-BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_sub(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N >= 3), fx<N>>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_sub(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N == 3), fx<N>>
+{
+    return fx_sub_body(a, b);
+}
+
+// More words are for a last step that is rare: one copy of the code
+template <int N>
+BOOST_DECIMAL_NO_INLINE constexpr auto fx_sub(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N > 3), fx<N>>
 {
     return fx_sub_body(a, b);
 }
@@ -309,7 +323,14 @@ constexpr auto fx_add(const fx<N> a, const fx<N> b) noexcept -> std::enable_if_t
 }
 
 template <int N>
-BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_add(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N >= 3), fx<N>>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_add(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N == 3), fx<N>>
+{
+    return fx_add_body(a, b);
+}
+
+// More words are for a last step that is rare: one copy of the code
+template <int N>
+BOOST_DECIMAL_NO_INLINE constexpr auto fx_add(const fx<N>& a, const fx<N>& b) noexcept -> std::enable_if_t<(N > 3), fx<N>>
 {
     return fx_add_body(a, b);
 }
@@ -383,6 +404,45 @@ constexpr auto fx_mul_small(const fx<N>& a, const std::uint64_t n) noexcept -> f
     return r;
 }
 
+// a / d, truncated, for d > 0
+template <int N>
+constexpr auto fx_div_small(const fx<N>& a, const std::uint64_t d) noexcept -> fx<N>
+{
+    fx<N> r {};
+    std::uint64_t rem {};
+    for (int i {N - 1}; i >= 0; --i)
+    {
+        r.w[i] = boost::int128::detail::udiv_2by1(rem, a.w[i], d, rem);
+    }
+    return r;
+}
+
+// n / d, truncated, for n < d: n * 2^(64N - 2) / d word by word, with n / 4 above the top word
+template <int N>
+constexpr auto fx_ratio(const std::uint64_t n, const std::uint64_t d) noexcept -> fx<N>
+{
+    fx<N> r {};
+    std::uint64_t rem {n >> 2U};
+    for (int i {N - 1}; i >= 0; --i)
+    {
+        r.w[i] = boost::int128::detail::udiv_2by1(rem, i == N - 1 ? n << 62U : 0U, d, rem);
+    }
+    return r;
+}
+
+template <int N>
+constexpr auto fx_is_zero(const fx<N>& a) noexcept -> bool
+{
+    for (int i {}; i < N; ++i)
+    {
+        if (a.w[i] != 0U)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 // The top N words of a, which truncates it to N words
 template <int N, int M>
 constexpr auto fx_top(const fx<M>& a) noexcept -> fx<N>
@@ -409,8 +469,13 @@ constexpr auto fx_extend(const fx<M>& a) noexcept -> fx<N>
     return r;
 }
 
+// The words of the start value of a Newton step in N words: N - 1 words, or N / 2 + 1 words for more than three words,
+// which hold more than half of the bits
+constexpr auto fx_seed_words(const int n) noexcept -> int { return n > 3 ? n / 2 + 1 : n > 1 ? n - 1 : 1; }
+
 // 1 / d for 1 <= d < 2. The guess floor(2^124 / top word) in one word has an error below 2^-60, and a Newton
-// step r * (2 - d * r) in N words from 1 / d in N - 1 words doubles the correct bits: the error is below 2^-60N.
+// step r * (2 - d * r) in N words from 1 / d in fx_seed_words(N) words doubles the correct bits: the error is below
+// 2^-60N.
 template <int N>
 constexpr auto fx_recip(const fx<N>& d) noexcept -> fx<N>
 {
@@ -421,8 +486,15 @@ constexpr auto fx_recip(const fx<N>& d) noexcept -> fx<N>
         r.w[0] = boost::int128::detail::udiv_2by1(UINT64_C(1) << 60U, 0U, d.w[N - 1], rem);
         return r;
     }
-    r = fx_extend<N>(fx_recip(fx_top<(N > 1 ? N - 1 : 1)>(d)));
-    return fx_mul_body(r, fx_sub(fx_int<N>(2U), fx_mul_body(d, r)));
+    r = fx_extend<N>(fx_recip(fx_top<fx_seed_words(N)>(d)));
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(N > 3))
+    {
+        return fx_mul(r, fx_sub(fx_int<N>(2U), fx_mul(d, r)));
+    }
+    else
+    {
+        return fx_mul_body(r, fx_sub(fx_int<N>(2U), fx_mul_body(d, r)));
+    }
 }
 
 // a / b for a / b < 4, with one division in one word, else for 1/2 <= b < 2 as a * (1 / b)
@@ -492,6 +564,45 @@ constexpr auto fx_horner(const fx<N>& z, const fx<N> (&c)[M]) noexcept -> fx<N>
         s = fx_add(c[i], fx_mul(z, s));
     }
     return s;
+}
+
+// c[lo] + t*(c[lo + 1] + ... + t*(c[hi - 1] + t*s)) in W words, from a table of three words. With Alt the
+// terms alternate in sign: |c[lo]| - t*(|c[lo + 1]| - ...).
+template <bool Alt, int W, std::size_t M>
+constexpr auto fx_horner_range(const fx<W>& t, const fx<3> (&c)[M], const std::size_t lo, std::size_t hi, fx<W> s) noexcept -> fx<W>
+{
+    while (hi > lo)
+    {
+        --hi;
+        s = Alt ? fx_sub(fx_top<W>(c[hi]), fx_mul(t, s)) : fx_add(fx_top<W>(c[hi]), fx_mul(t, s));
+    }
+    return s;
+}
+
+// The series of K terms c[0] + t*(c[1] + ...) for a small t. The terms from A on are below t^A and take
+// two words, and the terms from B on take one word: the error of each part stays below that of the sum.
+template <bool Alt, std::size_t K, std::size_t A, std::size_t B, std::size_t M>
+constexpr auto fx_series(const fx<1>& t, const fx<3> (&c)[M]) noexcept -> fx<1>
+{
+    static_assert(K <= M, "the table has K terms");
+    return fx_horner_range<Alt>(t, c, 0U, K, fx<1> {});
+}
+
+template <bool Alt, std::size_t K, std::size_t A, std::size_t B, std::size_t M>
+constexpr auto fx_series(const fx<2>& t, const fx<3> (&c)[M]) noexcept -> fx<2>
+{
+    static_assert(A <= K && K <= M, "the table has K terms, and the split A is in order");
+    const auto low {fx_horner_range<Alt>(fx_top<1>(t), c, A, K, fx<1> {})};
+    return fx_horner_range<Alt>(t, c, 0U, A, fx_extend<2>(low));
+}
+
+template <bool Alt, std::size_t K, std::size_t A, std::size_t B, std::size_t M>
+constexpr auto fx_series(const fx<3>& t, const fx<3> (&c)[M]) noexcept -> fx<3>
+{
+    static_assert(A <= B && B <= K && K <= M, "the table has K terms, and the splits A and B are in order");
+    const auto low {fx_horner_range<Alt>(fx_top<1>(t), c, B, K, fx<1> {})};
+    const auto mid {fx_horner_range<Alt>(fx_top<2>(t), c, A, B, fx_extend<2>(low))};
+    return fx_horner_range<Alt>(t, c, 0U, A, fx_extend<3>(mid));
 }
 
 // The alternating sum of the tail terms by Horner's rule in one word, for the top word z1 of z
@@ -636,9 +747,10 @@ constexpr auto fx_from_decimal(boost::int128::uint128_t sig, int k) noexcept -> 
     return fx_from_far<N>(sig, k);
 }
 
-// floor(sig * f / 2^(64N - 2)), for f <= 1.5 so that the result has at most 39 digits.
+// floor(sig * f) for the value f of the words, which is the integer of the words over 2^(64N - 2), and the next 64 bits
+// of the fraction in rest. The caller keeps sig * f below 2^128: for example sig < 10^38 and f <= 1.5.
 template <int N>
-constexpr auto fx_scale(const boost::int128::uint128_t& sig, const fx<N>& f) noexcept -> boost::int128::uint128_t
+constexpr auto fx_scale(const boost::int128::uint128_t& sig, const fx<N>& f, std::uint64_t& rest) noexcept -> boost::int128::uint128_t
 {
     std::uint64_t p[static_cast<std::size_t>(N + 2)] {};
     const std::uint64_t g[2] {sig.low, sig.high};
@@ -650,7 +762,16 @@ constexpr auto fx_scale(const boost::int128::uint128_t& sig, const fx<N>& f) noe
     }
     std::uint64_t r[2] {};
     fx_shr_words(fx_make_span(r), fx_make_span<2>(p, N - 1), p[N + 1], 62U);
+    rest = (p[N - 1] << 2U) + (N > 1 ? p[N > 1 ? N - 2 : 0] >> 62U : 0U);
     return boost::int128::uint128_t {r[1], r[0]};
+}
+
+// The same without the fraction
+template <int N>
+constexpr auto fx_scale(const boost::int128::uint128_t& sig, const fx<N>& f) noexcept -> boost::int128::uint128_t
+{
+    std::uint64_t rest {};
+    return fx_scale(sig, f, rest);
 }
 
 // floor(m + c), or floor(m - c) for sub, with c = m * g * 10^-s > 0: the rest of a series past its exact lead term m,
@@ -799,17 +920,24 @@ constexpr auto fx_round_next_to_x(const boost::int128::uint128_t& sig, const int
     return fx_round<T>(static_cast<fx_digits_t<words>>(up ? m : m - 1U), e - shift, neg);
 }
 
-// Whether sig of 37 to 39 digits, with an error below w units, can round to another value than the exact one for
-// decimal128_t: the boundaries are the multiples of 500, 5000 or 50000.
-constexpr auto fx_near_boundary(const boost::int128::uint128_t& sig, const std::uint64_t w = 8U) noexcept -> bool
+// sig modulo m, the distance of the boundaries for decimal128_t where sig has 37 to 39 digits: 500, 5000 or 50000
+constexpr auto fx_boundary_rest(const boost::int128::uint128_t& sig, std::uint64_t& m) noexcept -> std::uint64_t
 {
     // 2^64 = 1616 (mod 50000), and 500 and 5000 divide 50000.
     // Constant divisors, as a division by m takes a divide instruction
     const std::uint64_t r50 {((sig.high % 50000U) * 1616U + sig.low % 50000U) % 50000U};
     const bool d37 {sig < pow10(static_cast<boost::int128::uint128_t>(37))};
     const bool d38 {sig < pow10(static_cast<boost::int128::uint128_t>(38))};
-    const std::uint64_t m {d37 ? UINT64_C(500) : d38 ? UINT64_C(5000) : UINT64_C(50000)};
-    const std::uint64_t r {d37 ? r50 % 500U : d38 ? r50 % 5000U : r50};
+    m = d37 ? UINT64_C(500) : d38 ? UINT64_C(5000) : UINT64_C(50000);
+    return d37 ? r50 % 500U : d38 ? r50 % 5000U : r50;
+}
+
+// Whether sig of 37 to 39 digits, with an error below w units, can round to another value than the exact one for
+// decimal128_t: the boundaries are the multiples of 500, 5000 or 50000.
+constexpr auto fx_near_boundary(const boost::int128::uint128_t& sig, const std::uint64_t w = 8U) noexcept -> bool
+{
+    std::uint64_t m {};
+    const auto r {fx_boundary_rest(sig, m)};
     return r < w || r > m - w;
 }
 
@@ -883,8 +1011,16 @@ constexpr auto fx_widen(const fx<N>& a) noexcept -> fx_wide<N>
 template <int N>
 constexpr auto fx_wide_add(const fx_wide<N>& a, const fx_wide<N>& b) noexcept -> fx_wide<N>
 {
-    fx_wide<N> r {a};
-    fx_add_to(fx_make_span(r.w), fx_make_span(b.w));
+    // Word by word with the carry first: a copy of a, or a sum of two words at a time, loads two words at once, which
+    // stalls after the stores of the single words (GCC 16.2 at -O2 for x86-64, the decimal128_t log family)
+    fx_wide<N> r {};
+    std::uint64_t c {};
+    for (int i {}; i <= N; ++i)
+    {
+        const std::uint64_t t {a.w[i] + c};
+        r.w[i] = t + b.w[i];
+        c = (t < c ? 1U : 0U) + (r.w[i] < t ? 1U : 0U);
+    }
     return r;
 }
 
@@ -905,7 +1041,8 @@ constexpr auto fx_wide_negate(const fx_wide<N>& a) noexcept -> fx_wide<N>
 template <int N>
 constexpr auto fx_wide_add(const fx_wide<N>& a, const fx_wide<N>& b, const bool neg) noexcept -> fx_wide<N>
 {
-    return fx_wide_add(a, neg ? fx_wide_negate(b) : b);
+    const auto t {neg ? fx_wide_negate(b) : fx_wide<N> {}};
+    return fx_wide_add(a, neg ? t : b);
 }
 
 // a * c, truncated, for a >= 0 and c < 4 in N words
@@ -932,24 +1069,24 @@ constexpr auto fx_wide_int(const std::uint64_t n) noexcept -> fx_wide<N>
     return r;
 }
 
-// |r| as digits * 10^exp10, and neg flipped by the sign of r. |r| > 0.001 has 37 or 38 digits (18 or 19 for one word)
+// |r| as digits * 10^exp10, and neg flipped by the sign of r. |r| > 0 has 37 or 38 digits (18 or 19 for one word)
 // from the integer part and the fraction times 10 while it is below 0.1
 template <int N>
-constexpr auto fx_wide_digits(fx_wide<N> r, bool& neg, int& exp10) noexcept -> fx_digits_t<N>
+constexpr auto fx_wide_digits(const fx_wide<N>& v, bool& neg, int& exp10, std::uint64_t& rest) noexcept -> fx_digits_t<N>
 {
     constexpr int scale10 {fx_scale10(N)};
 
-    if ((r.w[N] >> 63U) != 0U)
-    {
-        r = fx_wide_negate(r);
-        neg = !neg;
-    }
+    // No copy of v where it is not negative, for the same reason as in fx_wide_add
+    const bool flip {(v.w[N] >> 63U) != 0U};
+    const auto t {flip ? fx_wide_negate(v) : fx_wide<N> {}};
+    const auto& r {flip ? t : v};
+    neg = neg != flip;
     const std::uint64_t whole {(r.w[N] << 2U) | (r.w[N - 1] >> 62U)};
     auto f {fx_frac<N>(r.w)};
-    BOOST_DECIMAL_ASSERT(whole != 0U || f.w[N - 1] != 0U);
+    BOOST_DECIMAL_ASSERT((r.w[N] >> 62U) == 0U);
 
     int shift {};
-    while (whole == 0U && f.w[N - 1] < UINT64_C(0x0666666666666666)) // 0.1 * 2^62, rounded down
+    while (whole == 0U && f.w[N - 1] < UINT64_C(0x0666666666666666) && shift < 20 * N) // 0.1 * 2^62, rounded down
     {
         f = fx_mul_small(f, 10U);
         ++shift;
@@ -958,10 +1095,18 @@ constexpr auto fx_wide_digits(fx_wide<N> r, bool& neg, int& exp10) noexcept -> f
 
     exp10 = -s10 - shift;
     const auto scale {pow10(static_cast<boost::int128::uint128_t>(s10))};
-    return static_cast<fx_digits_t<N>>(static_cast<boost::int128::uint128_t>(whole) * scale + fx_scale(scale, f));
+    return static_cast<fx_digits_t<N>>(static_cast<boost::int128::uint128_t>(whole) * scale + fx_scale(scale, f, rest));
 }
 
-// r rounded once in the current mode, with the sign flipped by neg
+// The same without the next 64 bits of the fraction in rest
+template <int N>
+constexpr auto fx_wide_digits(const fx_wide<N>& v, bool& neg, int& exp10) noexcept -> fx_digits_t<N>
+{
+    std::uint64_t rest {};
+    return fx_wide_digits(v, neg, exp10, rest);
+}
+
+// r != 0 rounded once in the current mode, with the sign flipped by neg
 template <typename T, int N>
 constexpr auto fx_wide_round(const fx_wide<N>& r, bool neg) noexcept -> T
 {
@@ -970,14 +1115,54 @@ constexpr auto fx_wide_round(const fx_wide<N>& r, bool neg) noexcept -> T
     return fx_round<T>(digits, exp10, neg);
 }
 
-// For decimal128_t, r in two words with an error below 2^bits units of 2^-126, which is 10^-exp10 * 2^(bits - 126)
-// units of the digits, rounded once in out where it cannot be next to a rounding boundary
+// Whether digits of 37 to 39 digits can be next to a rounding boundary of decimal128_t, with an error below w units of
+// rest, the next 64 bits of the fraction below the digits: only where the digits are next to a boundary
+constexpr auto fx_near_rounding(const boost::int128::uint128_t& digits, const std::uint64_t rest, const std::uint64_t w) noexcept -> bool
+{
+    std::uint64_t m {};
+    const auto r {fx_boundary_rest(digits, m)};
+    // ~w = 2^64 - 1 - w: at a digit rest of m - 1, the fraction is then within w units below the next boundary
+    return (r == 0U && rest < w) || (r == m - 1U && rest > ~w);
+}
+
+// 10^k * 2^(bits - 126) + 1 rounded up, for 0 <= k <= 41 and bits <= 53, which keeps it below 2^64: the units of
+// 10^-k of an error below 2^bits units of 2^-126, plus one
+constexpr auto fx_error_units(const int k, const unsigned bits) noexcept -> std::uint64_t
+{
+    BOOST_DECIMAL_ASSERT(k >= 0 && k <= 41 && bits <= 53U);
+    const int a {k < 38 ? k : 38};
+    const auto w {static_cast<std::uint64_t>(pow10(static_cast<boost::int128::uint128_t>(a)) >> (126U - bits)) + 1U};
+    return w * pow10(static_cast<std::uint64_t>(k - a)) + 1U;
+}
+
+// For decimal128_t, r in two words with an error below 2^bits units of 2^-126, the last bit of the 126 fraction bits,
+// which is 10^-exp10 * 2^(bits - 126) units of the digits, rounded once in out where it cannot be next to a rounding
+// boundary. The window in whole digits takes ten times the floor of a tenth of these units, so it adds 10 for that
+// floor, 1 for the truncation of the digits and 1 to spare. 10^(-exp10 - 1) must be below 2^128, thus exp10 >= -39.
 template <typename T>
 constexpr auto fx_wide_try_round(const fx_wide<2>& r, bool neg, T& out, const unsigned bits = 6U) noexcept -> bool
 {
     int exp10 {};
     const auto digits {fx_wide_digits(r, neg, exp10)};
-    if (exp10 < -38 || fx_near_boundary(digits, static_cast<std::uint64_t>(pow10(static_cast<boost::int128::uint128_t>(-exp10)) >> (126U - bits)) + 2U))
+    if (exp10 < -39 || fx_near_boundary(digits, static_cast<std::uint64_t>(pow10(static_cast<boost::int128::uint128_t>(-exp10 - 1)) >> (126U - bits)) * 10U + 12U))
+    {
+        return false;
+    }
+    out = fx_round<T>(digits, exp10, neg);
+    return true;
+}
+
+// For decimal128_t, r in three words with an error below 2^bits units of 2^-190. The 38 digits keep only 4 digits past
+// the 34 of the result, so the test also takes the next 64 bits of the fraction: the error is below w units of them,
+// and the rounding is open only where the digits with the fraction are within w of a multiple of the boundary distance.
+// The window in units of the 64 bits of the fraction is fx_error_units(-exp10, bits), defined for exp10 >= -41.
+template <typename T>
+constexpr auto fx_wide_try_round(const fx_wide<3>& r, bool neg, T& out, const unsigned bits = 6U) noexcept -> bool
+{
+    int exp10 {};
+    std::uint64_t g {};
+    const auto digits {fx_wide_digits(r, neg, exp10, g)};
+    if (exp10 < -41 || fx_near_rounding(digits, g, fx_error_units(-exp10, bits)))
     {
         return false;
     }
@@ -998,6 +1183,12 @@ constexpr auto fx_wide_try_round(const fx_wide<1>& r, bool neg, T& out, const un
 constexpr auto decimal_at_least(const boost::int128::uint128_t& sig, const int e, const int p, const unsigned c, const int n) noexcept -> bool
 {
     return e + p > n || (e + p == n && sig >= pow10(static_cast<boost::int128::uint128_t>(p - 2)) * c);
+}
+
+// |x| < 1/d for x = sig * 10^e
+constexpr auto decimal_tiny(const boost::int128::uint128_t& sig, const int e, const unsigned d = 256U) noexcept -> bool
+{
+    return e < 0 && (e < -38 || sig * d < pow10(static_cast<boost::int128::uint128_t>(-e)));
 }
 
 #ifdef _MSC_VER
