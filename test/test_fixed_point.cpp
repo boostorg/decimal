@@ -189,6 +189,49 @@ void test_recip()
     }
 }
 
+// 1 / sqrt(d) in N words for d at both ends of each interval of the table guess, which includes d = 1, 2 - u, 2 and
+// 4 - u for the last unit u, and for random d in [1, 4): |1 - d r^2| is below 2^(bits - 64N). The largest values of
+// these arguments are 2^(b - 64N) with b = 5, 8, 6, 7 and 6 for one to five words, and bits is one more.
+template <int N>
+void test_rsqrt()
+{
+    constexpr int bits {N == 1 ? 6 : N == 2 ? 9 : N == 3 ? 7 : N == 4 ? 8 : 7};
+    const int one_bit {2 * (64 * N - 2)};
+    const auto one {big_bit(one_bit)};
+    const auto check = [&](const fx<N>& d)
+    {
+        const auto r {detail::fx_rsqrt(d)};
+        // d r^2 with the low 64N - 2 bits of d r cut, which is below 2^-(64N - 2) off
+        const auto product {big_product(big_shr(big_product(to_big(d), to_big(r)), 64 * N - 2), to_big(r))};
+        const auto err {big_less(product, one) ? big_minus(one, product) : big_minus(product, one)};
+        BOOST_TEST(big_less(err, big_bit(one_bit + bits - 64 * N)));
+    };
+    for (std::uint64_t i {}; i < 256U; ++i)
+    {
+        // The index is the 7 bits below the leading one, at bit 62 for d < 2 and at bit 63 above
+        const std::uint64_t h {i >> 7U};
+        fx<N> d {};
+        d.w[N - 1] = (UINT64_C(1) << (62U + h)) | ((i & 127U) << (55U + h));
+        check(d);
+        d.w[N - 1] |= (UINT64_C(1) << (55U + h)) - 1U;
+        for (int k {}; k < N - 1; ++k)
+        {
+            d.w[k] = UINT64_MAX;
+        }
+        check(d);
+    }
+    for (int i {}; i < 2000; ++i)
+    {
+        auto d {next_fx<N>()};
+        d.w[N - 1] = (d.w[N - 1] >> 1U) | (UINT64_C(1) << 62U);
+        if ((i & 1) != 0)
+        {
+            d.w[N - 1] |= UINT64_C(1) << 63U;
+        }
+        check(d);
+    }
+}
+
 // Each boundary of fx_near_boundary, at each digit count of sig
 void test_near_boundary()
 {
@@ -422,6 +465,36 @@ void test_log_tables()
     {
         BOOST_TEST(same(detail::fx_ratio<3>(1U, 2U * n + 1U), table::inv_odd[n]));
     }
+
+    // The coefficients of asinh: binomial(2n, n) / (4^n (2n + 1)), rounded down, from a long division of the integer
+    // binomial(2n, n) * 2^190 in words
+    std::uint64_t binomial {1U};
+    for (std::uint64_t n {}; n < 12U; ++n)
+    {
+        if (n > 0U)
+        {
+            binomial = binomial * (4U * n - 2U) / n;
+        }
+        const std::uint64_t d {(UINT64_C(1) << (2U * n)) * (2U * n + 1U)};
+        const std::uint64_t num[4] {binomial >> 2U, binomial << 62U, 0U, 0U};
+        uint128_t rem {};
+        detail::fx<3> expected {};
+        for (int i {}; i < 4; ++i)
+        {
+            const uint128_t cur {(rem << 64U) | uint128_t {num[i]}};
+            const auto q {static_cast<std::uint64_t>(cur / d)};
+            rem = cur % d;
+            if (i == 0)
+            {
+                BOOST_TEST_EQ(q, 0U);
+            }
+            else
+            {
+                expected.w[3 - i] = q;
+            }
+        }
+        BOOST_TEST(same(expected, table::asinh_coeff[n]));
+    }
 }
 
 // A significand of p digits
@@ -612,12 +685,62 @@ void test_atanh_errors()
     }
 }
 
+// The same for asinh_fixed and acosh_fixed. asinh: one word for decimal64_t with |x| >= 0.11, and for decimal128_t
+// two words for 1/64 <= |x| < 0.1 and for |x| >= 0.2, and three words for |x| >= 1/256. acosh: one word for
+// x >= 1.1, two words for x >= 2, and three words for x >= 1 + 2^-15.
+void test_asinh_acosh_errors()
+{
+    using namespace detail::log_detail;
+    for (int i {}; i < 400; ++i)
+    {
+        const auto s16 {next_sig(16)};
+        const int a16 {i % 3 == 0 ? next_exp(-16, -14) : next_exp(-16, 369)};
+        if (detail::decimal_at_least(s16, a16, 16, 11U, 0))
+        {
+            const bool below_one {a16 + 16 <= 0};
+            test_wide_error({"asinh", s16, a16}, asinh_ln<1>(s16, a16, 16), asinh_ln<5>(s16, a16, 16), below_one ? -10.8 : -16.0, below_one ? 0.6 : 4.4);
+        }
+        const int c16 {i % 3 == 0 ? next_exp(-15, -13) : next_exp(-15, 369)};
+        if (detail::decimal_at_least(s16, c16, 16, 11U, 1))
+        {
+            test_wide_error({"acosh", s16, c16}, log_root_sum<1, true>(s16, 16, c16 + 16), log_root_sum<5, true>(s16, 16, c16 + 16), -21.0, 8.9);
+        }
+        const auto s34 {next_sig(34)};
+        const int a34 {i % 3 == 0 ? next_exp(-37, -32) : next_exp(-37, 6111)};
+        if (!detail::decimal_tiny(s34, a34))
+        {
+            const auto ref {asinh_ln<5>(s34, a34, 34)};
+            if (a34 + 34 < 0 && !detail::decimal_tiny(s34, a34, 64U))
+            {
+                test_wide_error({"asinh", s34, a34}, asinh_ln<2>(s34, a34, 34), ref, -32.0, 32.0);
+            }
+            else if (detail::decimal_at_least(s34, a34, 34, 20U, 0))
+            {
+                test_wide_error({"asinh", s34, a34}, asinh_ln<2>(s34, a34, 34), ref, -256.0, 256.0);
+            }
+            test_wide_error({"asinh", s34, a34}, asinh_ln<3>(s34, a34, 34), ref, -256.0, 256.0);
+        }
+        const int c34 {i % 3 == 0 ? next_exp(-33, -31) : next_exp(-33, 6111)};
+        const auto one {detail::pow10(static_cast<uint128_t>(33))};
+        if (c34 != -33 || (s34 - one) * 32768U >= one)
+        {
+            const auto ref {log_root_sum<5, true>(s34, 34, c34 + 34)};
+            if (detail::decimal_at_least(s34, c34, 34, 20U, 1))
+            {
+                test_wide_error({"acosh", s34, c34}, log_root_sum<2, true>(s34, 34, c34 + 34), ref, -256.0, 256.0);
+            }
+            test_wide_error({"acosh", s34, c34}, log_root_sum<3, true>(s34, 34, c34 + 34), ref, -2048.0, 2048.0);
+        }
+    }
+}
+
 template <int N>
 void test_words()
 {
     test_mul<N>();
     test_add_sub<N>();
     test_recip<N>();
+    test_rsqrt<N>();
 }
 
 } // namespace
@@ -642,5 +765,6 @@ int main()
     test_log_errors();
     test_log1p_errors();
     test_atanh_errors();
+    test_asinh_acosh_errors();
     return boost::report_errors();
 }
