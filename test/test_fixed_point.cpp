@@ -8,6 +8,8 @@
 #include <boost/decimal/detail/cmath/impl/fixed_point_log.hpp>
 #include <boost/core/lightweight_test.hpp>
 #include <cstdint>
+#include <iostream>
+#include <limits>
 
 using namespace boost::decimal;
 using boost::int128::uint128_t;
@@ -422,6 +424,141 @@ void test_log_tables()
     }
 }
 
+// A significand of p digits
+auto next_sig(const int p) -> uint128_t
+{
+    const auto low {detail::pow10(static_cast<uint128_t>(p - 1))};
+    return low + uint128_t {next_word() >> 8U, next_word()} % (low * 9U);
+}
+
+// An exponent from low to high
+auto next_exp(const int low, const int high) -> int
+{
+    return low + static_cast<int>(next_word() % static_cast<std::uint64_t>(high - low + 1));
+}
+
+// The argument of an error test, which test_wide_error prints where the test fails. The coefficient is a reference, as
+// a member of type uint128_t pads the struct to its alignment.
+struct error_case
+{
+    const char* func;
+    const uint128_t& sig;
+    int exp;
+};
+
+// r of N words is within [low, high] units of its last bit of the value of five words
+template <int N>
+void test_wide_error(const error_case& c, const detail::fx_wide<N>& r, const detail::fx_wide<5>& ref, const double low, const double high)
+{
+    std::uint64_t d[6] {};
+    std::uint64_t borrow {};
+    for (int i {}; i <= N; ++i)
+    {
+        const auto a {r.w[i]};
+        const auto b {ref.w[5 - N + i]};
+        d[i] = a - b - borrow;
+        borrow = (a < b || (a == b && borrow != 0U)) ? 1U : 0U;
+    }
+    const bool negative {(d[0] >> 63U) != 0U};
+    bool small {true};
+    for (int i {1}; i <= N; ++i)
+    {
+        small = small && d[i] == (negative ? UINT64_MAX : UINT64_C(0));
+    }
+    // d[0] as a signed count of units, with no conversion of a value above INT64_MAX to a signed type. The word of ref
+    // below the words of r is the fraction of a unit.
+    const double units {negative ? -static_cast<double>(~d[0] + 1U) : static_cast<double>(d[0])};
+    const auto e {units - static_cast<double>(ref.w[4 - N]) / 18446744073709551616.0};
+    const bool ok {small && e >= low && e <= high};
+    BOOST_TEST(ok);
+    if (!ok)
+    {
+        std::cerr << c.func << " of " << c.sig << "e" << c.exp << " in " << N
+                  << " words: error " << (small ? e : 0.0) << (small ? "" : " (beyond one word)") << " units, limits [" << low << ", " << high << "]\n";
+    }
+}
+
+// The values of N words of log(sig * 10^e) are within the error limits of the tries of log_fixed, where a try serves
+// the argument: one word for decimal64_t, and two and three words for decimal128_t
+void test_log_error(const uint128_t& s16, const int e16, const uint128_t& s34, const int e34)
+{
+    using namespace detail::log_detail;
+    constexpr log_base bases[] {log_base::e, log_base::ten, log_base::two};
+    constexpr double low[] {-9.1, -5.8, -13.0};
+    constexpr double high[] {2.1, 0.0, 1.1};
+    constexpr const char* names[] {"ln", "log10", "log2"};
+    for (int b {}; b < 3; ++b)
+    {
+        if (log_first_try_far(s16, e16, 16, bases[b]))
+        {
+            test_wide_error({names[b], s16, e16}, log_wide_of<1>(s16, e16, bases[b]), log_wide_of<5>(s16, e16, bases[b]), low[b], high[b]);
+        }
+        const auto ref {log_wide_of<5>(s34, e34, bases[b])};
+        if (log_first_try_far(s34, e34, 34, bases[b]))
+        {
+            test_wide_error({names[b], s34, e34}, log_wide_of<2>(s34, e34, bases[b]), ref, -64.0, 64.0);
+        }
+        test_wide_error({names[b], s34, e34}, log_wide_of<3>(s34, e34, bases[b]), ref, -64.0, 64.0);
+    }
+}
+
+// The limits 0.79, 0.9, 1.11 and 1.3 of the first try of log_fixed, with the argument at each limit and the one next
+// below it, then arguments from 0.7 to 1.5, where the limits are, and from the full range
+void test_log_errors()
+{
+    using namespace detail::log_detail;
+    const auto u16 {detail::pow10(static_cast<uint128_t>(13))};
+    const auto u34 {detail::pow10(static_cast<uint128_t>(31))};
+    // The three digits of each limit, 1 where it is above 1, and if the first try serves the argument at the limit and
+    // the one below it: for log10 in one word, then for the other cases
+    constexpr struct { std::uint64_t digits; int above; bool ten_at; bool ten_below; bool at; bool below; } limits[] {
+        {790U, 0, false, true, true, true}, {900U, 0, false, false, false, true},
+        {111U, 1, false, false, true, false}, {130U, 1, true, false, true, true}};
+    for (const auto& l : limits)
+    {
+        const auto s16 {u16 * l.digits};
+        const auto s34 {u34 * l.digits};
+        const int e16 {l.above - 16};
+        const int e34 {l.above - 34};
+        BOOST_TEST_EQ(log_first_try_far(s16, e16, 16, log_base::ten), l.ten_at);
+        BOOST_TEST_EQ(log_first_try_far(s16 - 1U, e16, 16, log_base::ten), l.ten_below);
+        for (const auto base : {log_base::e, log_base::two})
+        {
+            BOOST_TEST_EQ(log_first_try_far(s16, e16, 16, base), l.at);
+            BOOST_TEST_EQ(log_first_try_far(s16 - 1U, e16, 16, base), l.below);
+        }
+        for (const auto base : {log_base::e, log_base::ten, log_base::two})
+        {
+            BOOST_TEST_EQ(log_first_try_far(s34, e34, 34, base), l.at);
+            BOOST_TEST_EQ(log_first_try_far(s34 - 1U, e34, 34, base), l.below);
+        }
+        test_log_error(s16, e16, s34, e34);
+        test_log_error(s16 - 1U, e16, s34 - 1U, e34);
+    }
+    for (int i {}; i < 400; ++i)
+    {
+        if (i % 2 == 0)
+        {
+            // From 1 to 1.5, or from 0.7 to 1
+            const int above {(i / 2) % 2};
+            const std::uint64_t first {above != 0 ? 100U : 700U};
+            const std::uint64_t count {above != 0 ? 50U : 300U};
+            const auto s16 {u16 * first + uint128_t {next_word() >> 8U, next_word()} % (u16 * count)};
+            const auto s34 {u34 * first + uint128_t {next_word() >> 8U, next_word()} % (u34 * count)};
+            test_log_error(s16, above - 16, s34, above - 34);
+        }
+        else
+        {
+            const auto s16 {next_sig(16)};
+            const auto s34 {next_sig(34)};
+            // Each draw on its own line, as the order of the arguments of a call is not specified
+            const int e16 {next_exp(-398, 369)};
+            const int e34 {next_exp(-6176, 6111)};
+            test_log_error(s16, e16, s34, e34);
+        }
+    }
+}
+
 template <int N>
 void test_words()
 {
@@ -449,5 +586,6 @@ int main()
     test_round_all<decimal_fast128_t>();
     test_round_tiny_all();
     test_log_tables();
+    test_log_errors();
     return boost::report_errors();
 }

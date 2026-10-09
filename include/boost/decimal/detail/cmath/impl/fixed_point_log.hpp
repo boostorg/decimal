@@ -371,6 +371,19 @@ constexpr auto log_near(const boost::int128::uint128_t& sig, const int e, const 
 // cover asinh, acosh and atanh, whose last values take the same words.
 constexpr auto log_last_words(const int words) noexcept -> int { return words == 3 ? 5 : words; }
 
+// log(1 + w) for a tiny w as log_near, rounded once: for decimal128_t a try in three words with a check, then the words
+// of the last value with no check
+template <typename T, int words>
+constexpr auto log_near_round(const boost::int128::uint128_t& sig, const int e, const bool neg, const log_base base) noexcept -> T
+{
+    T r {};
+    if (!log_near<T, words, (words == 3)>(sig, e, neg, base, r))
+    {
+        log_near<T, log_last_words(words), false>(sig, e, neg, base, r);
+    }
+    return r;
+}
+
 } // namespace log_detail
 } // namespace detail
 } // namespace decimal
