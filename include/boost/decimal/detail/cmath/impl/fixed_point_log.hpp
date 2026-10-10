@@ -52,6 +52,17 @@ constexpr auto log_center(const fx_wide<N>& r, const std::uint64_t c) noexcept -
     return fx_wide_add(r, d);
 }
 
+// n * c for a small n, with the top N words of c
+template <int N, int M>
+constexpr auto log_mul_small(const fx<M>& c, const std::uint64_t n) noexcept -> fx_wide<N>
+{
+    fx_wide<N> r {};
+    const auto t {fx_top<N>(c)};
+    const auto carry {fx_mul_add(fx_make_span<N>(r.w), fx_make_span(t.w), n)};
+    r.w[N] = carry;
+    return r;
+}
+
 // atanh(z) / z = 1 + t/3 + t^2/5 + ... for t = z^2 < 2^-16. The first term left out is below 2^-67, 2^-132 and
 // 2^-196 for one, two and three words, and the terms from t^4 and t^8 on are below 2^-64 and 2^-128.
 template <int N, std::enable_if_t<(N <= 3), bool> = true>

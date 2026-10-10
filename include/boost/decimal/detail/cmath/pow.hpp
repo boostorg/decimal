@@ -12,6 +12,7 @@
 #include <boost/decimal/detail/check_non_finite.hpp>
 #include <boost/decimal/detail/config.hpp>
 #include <boost/decimal/detail/remove_trailing_zeros.hpp>
+#include <boost/decimal/detail/cmath/fabs.hpp>
 #include <boost/decimal/detail/cmath/log.hpp>
 #include <boost/decimal/detail/cmath/impl/exp_impl.hpp>
 #include <boost/decimal/detail/cmath/impl/raw_coefficient.hpp>
