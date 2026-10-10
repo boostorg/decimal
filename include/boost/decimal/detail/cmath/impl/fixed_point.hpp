@@ -344,6 +344,20 @@ constexpr auto fx_shr(const fx<N>& a, const unsigned s) noexcept -> fx<N>
     return r;
 }
 
+// a * 2^-s for s of 0 or 1 with no branch, as a product of two values in [1, 2) is at least 2 for about half of them
+template <int N>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_shr01(const fx<N>& a, const unsigned s) noexcept -> fx<N>
+{
+    fx<N> r {};
+    BOOST_DECIMAL_FX_UNROLL
+    for (int i {}; i < N - 1; ++i)
+    {
+        r.w[i] = (a.w[i] >> s) | ((a.w[i + 1] << 63U) & (0U - std::uint64_t {s}));
+    }
+    r.w[N - 1] = a.w[N - 1] >> s;
+    return r;
+}
+
 // a * 2^s, for a * 2^s < 4 and 0 < s < 64.
 template <int N>
 constexpr auto fx_shl(fx<N> a, const unsigned s) noexcept -> fx<N>
@@ -958,9 +972,9 @@ constexpr auto fx_lead_t(const boost::int128::uint128_t& sig, const int k, int& 
     return fx_from_decimal<N>(sig, nd);
 }
 
-// The same for sig + tail / 2^64
+// fx_scale for sig + tail / 2^64, with the next 64 bits of the fraction in rest
 template <int N>
-constexpr auto fx_scale(const boost::int128::uint128_t& sig, const std::uint64_t tail, const fx<N>& f) noexcept -> boost::int128::uint128_t
+constexpr auto fx_scale(const boost::int128::uint128_t& sig, const std::uint64_t tail, const fx<N>& f, std::uint64_t* const rest = nullptr) noexcept -> boost::int128::uint128_t
 {
     std::uint64_t p[static_cast<std::size_t>(N + 3)] {};
     const std::uint64_t g[3] {tail, sig.low, sig.high};
@@ -969,6 +983,10 @@ constexpr auto fx_scale(const boost::int128::uint128_t& sig, const std::uint64_t
     {
         const auto carry {fx_mul_add(fx_make_span<N>(p, i), fx_make_span(f.w), g[i])};
         p[i + N] = carry;
+    }
+    if (rest != nullptr)
+    {
+        *rest = (p[N] << 2U) | (p[N - 1] >> 62U);
     }
     std::uint64_t r[2] {};
     fx_shr_words(fx_make_span(r), fx_make_span<2>(p, N), p[N + 2], 62U);
@@ -1320,6 +1338,13 @@ constexpr auto fx_wide_mul(const fx_wide<N>& a, const fx<N>& c) noexcept -> fx_w
     return r;
 }
 
+// The integer part of a >= 0
+template <int N>
+constexpr auto fx_wide_whole(const fx_wide<N>& a) noexcept -> std::uint64_t
+{
+    return (a.w[N] << 2U) | (a.w[N - 1] >> 62U);
+}
+
 template <int N>
 constexpr auto fx_wide_int(const std::uint64_t n) noexcept -> fx_wide<N>
 {
@@ -1363,6 +1388,14 @@ constexpr auto fx_wide_digits(const fx_wide<N>& v, bool& neg, int& exp10, std::u
     const int s10 {scale10 + 1 - (whole == 0U ? 0 : num_digits(whole))};
 
     exp10 = e10 - s10 - shift;
+    if (N == 1)
+    {
+        // One word: the 19 digits fit in 64 bits, and 62 bits of the fraction are left
+        const auto scale {pow10(static_cast<std::uint64_t>(s10))};
+        const auto low {static_cast<boost::int128::uint128_t>(scale) * f.w[0]};
+        rest = low.low << 2U;
+        return static_cast<fx_digits_t<N>>(whole * scale + (low >> 62U).low);
+    }
     const auto scale {pow10(static_cast<boost::int128::uint128_t>(s10))};
     return static_cast<fx_digits_t<N>>(static_cast<boost::int128::uint128_t>(whole) * scale + fx_scale(scale, f, rest));
 }
