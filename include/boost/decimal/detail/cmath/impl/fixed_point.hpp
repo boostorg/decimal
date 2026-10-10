@@ -343,6 +343,18 @@ constexpr auto fx_shr(const fx<N>& a, const unsigned s) noexcept -> fx<N>
     return r;
 }
 
+// a * 2^-s for s of 0 or 1 with no branch, as a product of two values in [1, 2) is at least 2 for about half of them
+template <int N>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_shr01(const fx<N>& a, const unsigned s) noexcept -> fx<N>
+{
+    fx<N> r {};
+    for (int i {}; i < N; ++i)
+    {
+        r.w[i] = (a.w[i] >> s) | (i + 1 < N ? (a.w[i + 1 < N ? i + 1 : i] << 63U) & (0U - std::uint64_t {s}) : 0U);
+    }
+    return r;
+}
+
 // a * 2^s, for a * 2^s < 4 and 0 < s < 64.
 template <int N>
 constexpr auto fx_shl(fx<N> a, const unsigned s) noexcept -> fx<N>
@@ -933,7 +945,7 @@ constexpr auto fx_lead_t(const boost::int128::uint128_t& sig, const int k, int& 
     return fx_from_decimal<N>(sig, nd);
 }
 
-// The same for sig + tail / 2^64
+// fx_scale for sig + tail / 2^64
 template <int N>
 constexpr auto fx_scale(const boost::int128::uint128_t& sig, const std::uint64_t tail, const fx<N>& f) noexcept -> boost::int128::uint128_t
 {
@@ -1258,6 +1270,27 @@ constexpr auto fx_wide_add(const fx_wide<N>& a, const fx_wide<N>& b, const bool 
     return fx_wide_add(a, neg ? t : b);
 }
 
+// a / 2^s as fixed point, for a wide a >= 0 below 2^(s + 2)
+template <int N>
+constexpr auto fx_wide_shr(const fx_wide<N>& a, const unsigned s) noexcept -> fx<N>
+{
+    fx<N> r {};
+    fx_shr_words(fx_make_span(r.w), fx_make_span<N>(a.w), a.w[N], s);
+    return r;
+}
+
+// a * 2^s for 0 < s < 64, where the result fits
+template <int N>
+constexpr auto fx_wide_shl(fx_wide<N> a, const unsigned s) noexcept -> fx_wide<N>
+{
+    for (int i {N}; i > 0; --i)
+    {
+        a.w[i] = (a.w[i] << s) | (a.w[i - 1] >> (64U - s));
+    }
+    a.w[0] <<= s;
+    return a;
+}
+
 // a * c, truncated, for a >= 0 and c < 4 in N words
 template <int N>
 constexpr auto fx_wide_mul(const fx_wide<N>& a, const fx<N>& c) noexcept -> fx_wide<N>
@@ -1316,6 +1349,13 @@ constexpr auto fx_wide_digits(const fx_wide<N>& v, bool& neg, int& exp10, std::u
     const int s10 {scale10 + 1 - (whole == 0U ? 0 : num_digits(whole))};
 
     exp10 = e10 - s10 - shift;
+    if (N == 1)
+    {
+        // One word: the 19 digits fit in 64 bits, and rest is not set
+        const auto scale {pow10(static_cast<std::uint64_t>(s10))};
+        const auto low {(static_cast<boost::int128::uint128_t>(scale) * f.w[0]) >> 62U};
+        return static_cast<fx_digits_t<N>>(whole * scale + low.low);
+    }
     const auto scale {pow10(static_cast<boost::int128::uint128_t>(s10))};
     return static_cast<fx_digits_t<N>>(static_cast<boost::int128::uint128_t>(whole) * scale + fx_scale(scale, f, rest));
 }
@@ -1335,6 +1375,12 @@ constexpr auto fx_wide_round(const fx_wide<N>& r, bool neg, const int e10 = 0) n
     int exp10 {};
     const auto digits {fx_wide_digits(r, neg, exp10, e10)};
     return fx_round<T>(digits, exp10, neg);
+}
+
+// pi / 2 in five words
+constexpr auto fx_half_pi_wide() noexcept -> fx<5>
+{
+    return {{fx_table::half_pi_low.w[1], fx_table::half_pi_low.w[2], fx_table::half_pi.w[0], fx_table::half_pi.w[1], fx_table::half_pi.w[2]}};
 }
 
 // Whether sig of 37 to 39 digits is within w units of a rounding boundary of decimal128_t, and then that boundary in b
