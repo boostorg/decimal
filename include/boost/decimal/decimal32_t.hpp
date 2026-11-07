@@ -161,7 +161,7 @@ private:
         BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, Decimal, detail::is_integral_v, TargetType, TargetType);
 
     template <typename Decimal, typename TargetType>
-    friend BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(Decimal val) noexcept
+    friend BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(const Decimal& val) noexcept
         BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, Decimal, detail::is_floating_point_v, TargetType, TargetType);
 
     template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetType, BOOST_DECIMAL_DECIMAL_FLOATING_TYPE Decimal>
@@ -2064,15 +2064,14 @@ BOOST_DECIMAL_CXX20_CONSTEXPR decimal32_t::operator double() const noexcept
 #ifndef BOOST_DECIMAL_UNSUPPORTED_LONG_DOUBLE
 BOOST_DECIMAL_CXX20_CONSTEXPR decimal32_t::operator long double() const noexcept
 {
-    // Double already has more range and precision than a decimal32_t will ever be able to provide
-    return static_cast<long double>(to_float<decimal32_t, double>(*this));
+    return to_float<decimal32_t, long double>(*this);
 }
 #endif
 
 #ifdef BOOST_DECIMAL_HAS_FLOAT16
 constexpr decimal32_t::operator std::float16_t() const noexcept
 {
-    return static_cast<std::float16_t>(to_float<decimal32_t, float>(*this));
+    return to_float<decimal32_t, std::float16_t>(*this);
 }
 #endif
 #ifdef BOOST_DECIMAL_HAS_FLOAT32
@@ -2090,7 +2089,7 @@ constexpr decimal32_t::operator std::float64_t() const noexcept
 #ifdef BOOST_DECIMAL_HAS_BRAINFLOAT16
 constexpr decimal32_t::operator std::bfloat16_t() const noexcept
 {
-    return static_cast<std::bfloat16_t>(to_float<decimal32_t, float>(*this));
+    return to_float<decimal32_t, std::bfloat16_t>(*this);
 }
 #endif
 

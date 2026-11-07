@@ -155,7 +155,7 @@ private:
         BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, Decimal, detail::is_integral_v, TargetType, TargetType);
 
     template <typename Decimal, typename TargetType>
-    friend BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(Decimal val) noexcept
+    friend BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(const Decimal& val) noexcept
         BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, Decimal, detail::is_floating_point_v, TargetType, TargetType);
 
     template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetType, BOOST_DECIMAL_DECIMAL_FLOATING_TYPE Decimal>
@@ -1199,7 +1199,7 @@ BOOST_DECIMAL_CXX20_CONSTEXPR decimal128_t::operator long double() const noexcep
 #ifdef BOOST_DECIMAL_HAS_FLOAT16
 constexpr decimal128_t::operator std::float16_t() const noexcept
 {
-    return static_cast<std::float16_t>(to_float<decimal128_t, float>(*this));
+    return to_float<decimal128_t, std::float16_t>(*this);
 }
 #endif
 #ifdef BOOST_DECIMAL_HAS_FLOAT32
@@ -1217,7 +1217,7 @@ constexpr decimal128_t::operator std::float64_t() const noexcept
 #ifdef BOOST_DECIMAL_HAS_BRAINFLOAT16
 constexpr decimal128_t::operator std::bfloat16_t() const noexcept
 {
-    return static_cast<std::bfloat16_t>(to_float<decimal128_t, float>(*this));
+    return to_float<decimal128_t, std::bfloat16_t>(*this);
 }
 #endif
 
