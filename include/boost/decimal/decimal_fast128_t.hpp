@@ -472,6 +472,22 @@ public:
     constexpr auto operator/=(Integer rhs) noexcept
         BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast128_t&);
 
+    template <typename Decimal>
+    constexpr auto operator+=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator-=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator*=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator/=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
     // Conversions
     explicit constexpr operator bool() const noexcept;
     explicit constexpr operator int() const noexcept;
@@ -1593,6 +1609,38 @@ constexpr auto decimal_fast128_t::operator/=(const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast128_t&)
 {
     *this = *this / rhs;
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator+=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this + rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator-=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this - rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator*=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this * rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator/=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this / rhs);
     return *this;
 }
 

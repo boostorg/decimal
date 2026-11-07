@@ -160,6 +160,11 @@ decimal128_t d);
 In the event of binary arithmetic between a non-decimal type and a decimal type the arithmetic will occur between the native types, and the result will be returned as the same type as the decimal operand. (e.g. decimal32_t * uint64_t -> decimal32_t)
 
 In the event of binary arithmetic between two decimal types the result will be the higher precision type of the two (e.g. decimal64_t + decimal32_t -> decimal64_t)
+If both types have the same precision, the result is the fast type (e.g. decimal32_t + decimal_fast32_t -> decimal_fast32_t).
+A fast type has no subnormal values, so such a result can be zero where the IEEE type gives a subnormal value.
+
+A compound assignment `+=`, `-=`, `*=` or `/=` with another decimal type computes the binary operation in that result type, and then converts the result to the type of the left operand (e.g. `d32 += d64` assigns `static_cast<decimal32_t>(d32 + d64)`, and `d32 += f32` with a `decimal_fast32_t` computes in `decimal_fast32_t`).
+`%=` has no overload for another decimal type, so its right operand must convert implicitly to the type of the left operand (e.g. `d64 %= d32` compiles, and `d32 %= d64` does not).
 
 == 3.2.10 Note
 
