@@ -14,6 +14,7 @@
 #include <boost/decimal/detail/promotion.hpp>
 #include <boost/decimal/detail/is_power_of_10.hpp>
 #include <boost/decimal/detail/i256.hpp>
+#include <boost/decimal/detail/select_bits.hpp>
 #include "int128.hpp"
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
@@ -184,6 +185,17 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto far_operand(const T larger, SigType sig) noexc
     return pack_in_range<T>(sig, exp, larger.isneg());
 }
 
+// GCC compiles a ternary to a random jump, and elsewhere a value built by parts stalls its load
+template <typename T>
+BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto select_operand(const bool use_lhs, const T& lhs, const T& rhs) noexcept -> T
+{
+    #if defined(__GNUC__) && !defined(__clang__)
+    return select_parts(use_lhs, lhs, rhs);
+    #else
+    return *(use_lhs ? &lhs : &rhs);
+    #endif
+}
+
 // Aligned-add kernel that stays in the narrower integer width (uint64 for d64,
 // uint128 for d128) instead of the kernel's normal promoted width (uint128 or
 // u256). Two precision-p operands shifted by up to `narrow_max_shift` digits
@@ -303,14 +315,14 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto band_add_kernel(const SigType a, const ExpType
                 r = static_cast<SigType>(dr.remainder);
             }
             const auto half {static_cast<SigType>(pd >> 1U)};
-            cmp = r < half ? -1 : (r == half ? 0 : 1);
+            cmp = static_cast<int>(r > half) - static_cast<int>(r < half);
             exact = r == 0U;
         }
 
         // A difference with a rest takes one less, and the rest is 10^d - r
-        const bool less {sa != sb && !exact};
-        auto s {static_cast<SigType>(sa == sb ? a + q : a - q - static_cast<SigType>(less))};
-        cmp = less ? -cmp : cmp;
+        const bool less {static_cast<bool>(static_cast<unsigned>(sa != sb) & static_cast<unsigned>(!exact))};
+        auto s {select_bits(sa == sb, static_cast<SigType>(a + q), static_cast<SigType>(a - q - static_cast<SigType>(less)))};
+        cmp = select_bits(less, -cmp, cmp);
 
         if (s < ten_p && s >= ten_p_minus_1)
         {
@@ -364,6 +376,19 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto band_add_kernel(const SigType a, const ExpType
     }
 
     return pack_in_range<ReturnType>(q, ea - static_cast<ExpType>(g) + static_cast<ExpType>(k), sa);
+}
+
+// One call with selected arguments, because the larger exponent is random
+template <typename ReturnType, typename SigType, typename ExpType>
+BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto band_add_selected(const SigType lhs_sig, const ExpType lhs_exp, const bool lhs_sign,
+                                                                               const SigType rhs_sig, const ExpType rhs_exp, const bool rhs_sign,
+                                                                               const unsigned shift) noexcept -> ReturnType
+{
+    const bool lhs_larger {lhs_exp > rhs_exp};
+    const auto lhs_neg {static_cast<unsigned>(lhs_sign)};
+    const auto rhs_neg {static_cast<unsigned>(rhs_sign)};
+    return band_add_kernel<ReturnType, SigType>(select_bits(lhs_larger, lhs_sig, rhs_sig), select_bits(lhs_larger, lhs_exp, rhs_exp), select_bits(lhs_larger, lhs_neg, rhs_neg) != 0U,
+                                                      select_bits(lhs_larger, rhs_sig, lhs_sig), select_bits(lhs_larger, rhs_neg, lhs_neg) != 0U, shift);
 }
 
 // Directed modes: a call that the compiler can keep out of line.
@@ -479,9 +504,8 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto add_impl(const T& lhs, const T& rhs) noexcept 
         const auto big_exp {exp_diff > 0 ? lhs_exp : rhs_exp};
         if (shift_abs > u64_small_diff_limit && big_exp + detail::precision_v<ReturnType> - 2 >= std::numeric_limits<ReturnType>::min_exponent10)
         {
-            return exp_diff > 0 ?
-                band_add_kernel<ReturnType, std::uint64_t>(static_cast<std::uint64_t>(big_lhs), lhs_exp, lhs.isneg(), static_cast<std::uint64_t>(big_rhs), rhs.isneg(), shift_abs) :
-                band_add_kernel<ReturnType, std::uint64_t>(static_cast<std::uint64_t>(big_rhs), rhs_exp, rhs.isneg(), static_cast<std::uint64_t>(big_lhs), lhs.isneg(), shift_abs);
+            return band_add_selected<ReturnType>(static_cast<std::uint64_t>(big_lhs), lhs_exp, lhs.isneg(),
+                                                 static_cast<std::uint64_t>(big_rhs), rhs_exp, rhs.isneg(), shift_abs);
         }
     }
 
@@ -686,9 +710,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto d128_add_impl_new(const T& lhs, const T& rhs) 
             // result has its first digit p - 2 or more above the big exponent.
             else if ((lhs_exp > rhs_exp ? lhs_exp : rhs_exp) + detail::precision_v<ReturnType> - 2 >= std::numeric_limits<ReturnType>::min_exponent10)
             {
-                return lhs_exp > rhs_exp ?
-                    band_add_kernel<ReturnType, int128::uint128_t>(big_lhs, lhs_exp, lhs.isneg(), big_rhs, rhs.isneg(), static_cast<unsigned>(shift)) :
-                    band_add_kernel<ReturnType, int128::uint128_t>(big_rhs, rhs_exp, rhs.isneg(), big_lhs, lhs.isneg(), static_cast<unsigned>(shift));
+                return band_add_selected<ReturnType>(big_lhs, lhs_exp, lhs.isneg(), big_rhs, rhs_exp, rhs.isneg(), static_cast<unsigned>(shift));
             }
         }
 
