@@ -173,6 +173,7 @@ run github_issue_1561_exp2.cpp ;
 run github_issue_1570_log.cpp ;
 run github_issue_1570_atanh.cpp ;
 run github_issue_1570_asinh.cpp ;
+run github_issue_mixed_integer.cpp ;
 run github_issue_mixed_compare.cpp ;
 run github_issue_integer_comparison.cpp ;
 run github_issue_spaceship.cpp ;

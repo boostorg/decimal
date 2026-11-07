@@ -1281,7 +1281,11 @@ constexpr auto operator*(const decimal_fast128_t& lhs, const Integer rhs) noexce
     #ifndef BOOST_DECIMAL_FAST_MATH
     if (not_finite(lhs))
     {
-        if (isinf(lhs) && (signbit(lhs) != (rhs < 0)))
+        if (isinf(lhs) && rhs == 0)
+        {
+            return direct_init_d128(detail::d128_fast_qnan, 0, false);
+        }
+        else if (isinf(lhs) && (signbit(lhs) != (rhs < 0)))
         {
             return signbit(lhs) ? lhs : -lhs;
         }
@@ -1296,7 +1300,11 @@ constexpr auto operator*(const decimal_fast128_t& lhs, const Integer rhs) noexce
 
     auto rhs_sig {static_cast<int128::uint128_t>(detail::make_positive_unsigned(rhs))};
     exp_type rhs_exp {0};
-    detail::normalize<decimal_fast128_t>(rhs_sig, rhs_exp);
+    // A zero keeps exponent 0, as after a conversion to decimal_fast128_t
+    if (rhs_sig != 0U)
+    {
+        detail::normalize<decimal_fast128_t>(rhs_sig, rhs_exp);
+    }
 
     return detail::d128_mul_impl<decimal_fast128_t>(
             lhs.significand_, lhs.biased_exponent(), lhs.sign_,
