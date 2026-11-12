@@ -713,6 +713,13 @@ BOOST_DECIMAL_FORCE_INLINE constexpr auto pack_in_range(SigType coeff, ExpType e
     return decimal_fast128_t{coeff, exp, sign};
 }
 
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast128_t>::value, decimal_fast128_t>
+{
+    return direct_init_d128(static_cast<int128::uint128_t>(coeff), static_cast<decimal_fast128_t::exponent_type>(static_cast<int>(exp) + bias_v<decimal_fast128_t>), sign);
+}
+
 // An integer of 64 bits or less has at most 20 digits, so it needs no rounding
 template <typename Integer, typename ExpType, std::enable_if_t<sizeof(Integer) <= sizeof(std::uint64_t), bool> = true>
 constexpr auto normalize_integer(int128::uint128_t& sig, ExpType& exp, Integer) noexcept -> void

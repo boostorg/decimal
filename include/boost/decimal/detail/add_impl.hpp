@@ -102,6 +102,15 @@ template <typename ReturnType, typename SigType, typename ExpType>
 BOOST_DECIMAL_FORCE_INLINE constexpr auto pack_in_range(SigType coeff, ExpType exp, bool sign) noexcept
     -> std::enable_if_t<std::is_same<ReturnType, decimal_fast128_t>::value, decimal_fast128_t>;
 
+// A coefficient of p digits with an exponent in range, packed with no test
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast64_t>::value, decimal_fast64_t>;
+
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast128_t>::value, decimal_fast128_t>;
+
 // Inline shrink + pack for a sum/diff that exceeds max_significand_v. A shift
 // of 3 or less leaves 1 to 4 extra digits, and a chained comparison against the
 // precomputed thresholds selects them. One divmod_pow10 and one rounding in

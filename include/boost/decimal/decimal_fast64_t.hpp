@@ -715,6 +715,13 @@ BOOST_DECIMAL_FORCE_INLINE constexpr auto pack_in_range(SigType coeff, ExpType e
     return decimal_fast64_t{coeff, exp, sign};
 }
 
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast64_t>::value, decimal_fast64_t>
+{
+    return direct_init_d64(static_cast<std::uint64_t>(coeff), static_cast<decimal_fast64_t::exponent_type>(static_cast<int>(exp) + bias_v<decimal_fast64_t>), sign);
+}
+
 template <bool>
 class numeric_limits_impl64f
 {
