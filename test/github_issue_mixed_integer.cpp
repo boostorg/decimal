@@ -158,7 +158,7 @@ void test_zero_product_fast()
     BOOST_TEST_EQ(quantexp(static_cast<IEEE>(0U * T{-3})), quantexp(static_cast<IEEE>(T{0} * T{-3})));
 }
 
-// A zero dividend keeps exponent 0, as a decimal zero does
+// An integer zero dividend gives the exponent that a decimal zero dividend gives
 template <typename T, typename Integer>
 void test_zero_dividend()
 {
