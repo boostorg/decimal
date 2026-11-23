@@ -37,7 +37,7 @@ constexpr auto asin_series(const fx<N>& t) noexcept -> fx<N>
 
 // sqrt(1 - x^2) for x = sig * 10^e with 1/256 <= |x| < 1. 1 - x^2 = a * b * 10^(2e) with a = 1 + |x| and
 // b = 1 - |x| exact, and = ua * ub * 10^n with ua and ub in [0.1, 1), which keeps the digits of b.
-template <int N>
+template <int N, bool Short = false>
 constexpr auto asin_cos(const boost::int128::uint128_t& sig, const int e) noexcept -> fx<N>
 {
     // One word with e >= -9, as 10^18 fits in 64 bits: 1 - x^2 = d * 10^(2e) with d = 10^(-2e) - sig^2 exact,
@@ -48,7 +48,7 @@ constexpr auto asin_cos(const boost::int128::uint128_t& sig, const int e) noexce
         {
             const auto d {pow10(static_cast<std::uint64_t>(-2 * e)) - sig.low * sig.low};
             const int n {(num_digits(d) + 1) & ~1};
-            const auto r {fx_sqrt(fx_from_decimal<N>(d, n))};
+            const auto r {fx_sqrt<N, Short ? 1 : 2>(fx_from_decimal<N>(d, n))};
             return n == -2 * e ? r : fx_mul(r, fx_from_decimal<N>(1U, -e - n / 2));
         }
     }
@@ -81,27 +81,27 @@ constexpr auto asin_cos(const boost::int128::uint128_t& sig, const int e) noexce
         m = fx_mul(m, fx_from_decimal<N>(1U, 1));
         ++n;
     }
-    const auto r {fx_sqrt(m)};
+    const auto r {fx_sqrt<N, Short ? 1 : 2>(m)};
     return n == 0 ? r : fx_mul(r, fx_from_decimal<N>(1U, -n / 2));
 }
 
-// asin(r) / r = 1 + t/6 + 3t^2/40 + ... for t = r^2 <= 2^-12, with the term counts of atan_series
-template <int N>
+// asin(r) / r = 1 + t/6 + 3t^2/40 + ... for t = r^2 <= 2^-12, with the term counts of atan_series, or 3 with Short
+template <int N, bool Short = false>
 constexpr auto asin_series_long(const fx<N>& t) noexcept -> fx<N>
 {
-    return fx_series<false, N == 1 ? 6U : N == 2 ? 11U : 16U, 6U, 11U>(t, fx_table::asinh_coeff);
+    return fx_series<false, Short ? 3U : N == 1 ? 6U : N == 2 ? 11U : 16U, 6U, 11U>(t, fx_table::asinh_coeff);
 }
 
 // asin(z) for 0 <= z, w = sqrt(1 - z^2) and z / w < 1 + 1/64. With c = i/32 next to z / w and
 // t = atan(c), r = sin(asin(z) - t) = cos(t) * (z - c w), |r| <= 1/64, and asin(z) = t + asin(r).
-template <int N>
+template <bool Short = false, int N>
 constexpr auto asin_of(const fx<N>& z, const fx<N>& w) noexcept -> fx<N>
 {
     const auto i {atan_index(z, w)};
     const auto cw {fx_mul_shr(w, i, 5U)};
     const bool below {fx_less(z, cw)};
     const auto r {fx_mul(below ? fx_sub(cw, z) : fx_sub(z, cw), fx_top<N>(fx_table::atan_cos[i]))};
-    const auto s {fx_mul(r, asin_series_long(fx_mul(r, r)))};
+    const auto s {fx_mul(r, asin_series_long<N, Short>(fx_mul(r, r)))};
     const auto c {fx_top<N>(fx_table::atan_c[i])};
     return below ? fx_sub(c, s) : fx_add(c, s);
 }
@@ -112,14 +112,33 @@ constexpr auto asin_is_small(const boost::int128::uint128_t& sig, const int e, c
     return !decimal_at_least(sig, e, p, 71U, 0);
 }
 
+// asin(u) for 0 <= u < 1/2 from the Taylor series at the center y0 of one of eight intervals, in t = 32 |u - y0|.
+// The terms are all positive above y0 and alternate below.
+constexpr auto asin_poly(const fx<1>& u) noexcept -> fx<1>
+{
+    const auto i {static_cast<int>(u.w[0] >> 58U)};
+    const fx<1> y0 {{static_cast<std::uint64_t>(2 * i + 1) << 57U}};
+    const bool below {fx_less(u, y0)};
+    const auto t {fx_shl(below ? fx_sub(y0, u) : fx_sub(u, y0), 5U)};
+    const auto a {fx_make_span<9>(fx_table::asin_d32, i * 9)};
+    fx<1> s {{a[a.size() - 1U]}};
+    for (std::size_t k {a.size() - 1U}; k-- > 0U;)
+    {
+        const auto m {fx_mul(t, s)};
+        s = below ? fx_sub(fx<1> {{a[k]}}, m) : fx_add(fx<1> {{a[k]}}, m);
+    }
+    return s;
+}
+
 // asin(|x|) for 1/256 <= |x| < 1 from sqrt(1 - x^2) and pi/2 - asin(sqrt(1 - x^2)) for |x| >= 0.71, or with comp
-// acos(|x|) = pi/2 - asin(|x|) = asin(sqrt(1 - x^2))
-template <int N>
+// acos(|x|) = pi/2 - asin(|x|) = asin(sqrt(1 - x^2)). Short takes a sqrt with one Newton step fewer and 3 series terms.
+template <int N, bool Short = false>
 constexpr auto asin_value(const boost::int128::uint128_t& sig, const int e, const int p, const bool comp) noexcept -> fx<N>
 {
     const auto u {fx_from_decimal<N>(sig, -e)};
     const bool is_small {asin_is_small(sig, e, p)};
-    const auto a {is_small ? asin_of(u, fx_sqrt(fx_sub(fx_one<N>(), fx_mul(u, u)))) : asin_of(asin_cos<N>(sig, e), u)};
+    const auto a {is_small ? asin_of<Short>(u, fx_sqrt<N, Short ? 1 : 2>(fx_sub(fx_one<N>(), fx_mul(u, u))))
+                            : asin_of<Short>(asin_cos<N, Short>(sig, e), u)};
     return is_small != comp ? a : fx_sub(fx_top<N>(fx_table::half_pi), a);
 }
 
@@ -207,6 +226,21 @@ constexpr auto asin_fixed(const T x) noexcept -> T
             && fx_unsigned_try_round(asin_value<words == 3 ? 2 : 1>(sig, e, p, false), neg, r, words == 3 ? (e + p < 0 ? 5U : 6U) : 3U))
         {
             return r;
+        }
+    }
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 1))
+    {
+        // A first try for |x| >= 0.1, where the result is above 0.1. For every decimal32_t x, asin_poly for |x| < 1/2
+        // is within 2^20 units of 2^-62 of the full value, and Short above within 2^27.
+        T r {};
+        if (decimal_at_least(sig, e, p, 10U, 0))
+        {
+            const bool poly {!decimal_at_least(sig, e, p, 50U, 0)};
+            const auto a {poly ? asin_poly(fx_from_decimal<1>(sig, -e)) : asin_value<1, true>(sig, e, p, false)};
+            if (fx_unsigned_try_round(a, neg, r, poly ? 21U : 28U))
+            {
+                return r;
+            }
         }
     }
     BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))

@@ -99,6 +99,15 @@ constexpr auto acosh_fixed(const T x) noexcept -> T
             }
         }
     }
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 1))
+    {
+        // The same first try as in asinh, for x >= 1.1
+        T r {};
+        if (decimal_at_least(sig, e, p, 11U, 1) && fx_wide_try_round(log_root_sum<1, true, 1>(sig, p, n10), false, r, 29U))
+        {
+            return r;
+        }
+    }
     // The last value, which acosh_fixed rounds with no check, takes the words of log_fixed
     constexpr int last {log_last_words(words)};
     return fx_wide_round<T, last>(log_root_sum<last, true>(sig, digits, n10), false);
