@@ -22,14 +22,37 @@ By meeting this requirement, and Boost.Math's conceptual requirements for a user
 
 == IEEE Deviations
 
-=== `<cmath>` Functions Do Not Meet the Definition of Correctly Rounded
+[#design_cmath_functions_do_not_meet_the_definition_of_correctly_rounded]
+=== Not All `<cmath>` Functions Meet the Definition of Correctly Rounded
 
 IEEE 754 specifies for correct rounding: "This standard’s method of converting an infinitely precise result to a floating-point number, as determined by the applicable rounding direction. A floating-point number so obtained is said to be correctly rounded."
-None of these functions meet the definition of correctly rounded (which would imply precision of https://en.wikipedia.org/wiki/Unit_in_the_last_place[0.5 ULP]).
+
+With the default xref:cfloat.adoc[evaluation method], the functions in this list compute in the type of the argument and round one time to that type, in the current rounding mode.
+With a wider evaluation method, they round one time to the wider type, and the conversion to the type of the result can round again.
+Most paths use an error bound to find if the result is clear of a rounding boundary, and if not, they compute again with more digits.
+The last computation has no such check.
+For some arguments, such as small arguments of `log1p` and `acosh`, the first computation is also the last.
+
+- `exp`, `exp2`, `expm1`, `log`, `log10`, `log2`, `log1p`
+- `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
+
+The aim is a correctly rounded result, but there is no proof for all arguments.
+A https://en.wikipedia.org/wiki/Unit_in_the_last_place[unit in the last place] (ULP) is the distance between two adjacent values of the type.
+An error of at most 0.5 ULP gives the nearest value in a nearest mode, but it does not select the value at a midpoint or the side in a directed mode: correct rounding in the current mode selects both.
+A search of the arguments of `log`, `log10` and `log2` for `decimal32_t` and `decimal64_t`, and of `log1p` for `decimal32_t`, found each result farther from a rounding boundary than the error of the last computation.
+The search covers all positive finite arguments in the canonical encoding, subnormal arguments included, in the five rounding modes.
+It does not include the arguments with an exact result: 1, the powers of 10 for `log10` and the powers of 2 for `log2`.
+For `decimal32_t`, the search computes each argument.
+For `decimal64_t`, it does not: a lattice method finds all the arguments whose result is within 10^-15^ ULP of a rounding boundary, and the search checks each of these.
+This search is a test of the arguments, not a proof of the error bound, and it is not in this repository.
+For the 128-bit types, `exp`, `exp2`, `expm1`, `sinh`, `cosh` and `tanh` have known arguments with a result next to the correctly rounded value.
+`sqrt` and `cbrt` are correctly rounded for finite arguments in their canonical encoding, when they compute in the type of the argument.
+
+The other elementary and special functions, such as `pow`, `sin` and `tgamma`, do not meet the definition of correctly rounded.
 From the https://www.netlib.org/misc/intel/README.txt[Intel libdfp README]: "binary floating-point mathematical functions
 implemented for example in C or other compiler math libraries are in general
 not correctly rounded either".
-Technically IEEE 754 differentiates the specification for mandatory operations (e.g. `fma`, `sqrt`, etc.) in Clause 5, and recommended operations (e.g. `exp`, `log`, etc.) in Clause 9, but our statement about half ULP precision applies to all non-boolean result `<cmath>` functions.
+Technically IEEE 754 differentiates the specification for mandatory operations (e.g. `fma`, `sqrt`, etc.) in Clause 5, and recommended operations (e.g. `exp`, `log`, etc.) in Clause 9, but this section applies to both.
 This does not apply to Clause 5 functions like `isnan` which has a boolean result because ULP precision does not apply.
 
 === Floating Point Exception Flags are not Supported
