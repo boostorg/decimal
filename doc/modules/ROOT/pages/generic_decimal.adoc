@@ -157,7 +157,8 @@ decimal128_t d);
 ----
 
 == 3.2.8 Note
-In the event of binary arithmetic between a non-decimal type and a decimal type the arithmetic will occur between the native types, and the result will be returned as the same type as the decimal operand. (e.g. decimal32_t * uint64_t -> decimal32_t)
+In the event of `+`, `-`, `*` or `/` between an integer type and a decimal type the integer is converted to the decimal type first, and the result will be returned as the same type as the decimal operand. (e.g. decimal32_t * uint64_t -> decimal32_t, and `decimal32_t{1234567, 1} - 12345671` is zero because the integer rounds to `decimal32_t{1234567, 1}`)
+A comparison with an integer does not convert the integer, see xref:generic_decimal.adoc#operator_behavior[the comparison operators].
 
 In the event of binary arithmetic between two decimal types the result will be the higher precision type of the two (e.g. decimal64_t + decimal32_t -> decimal64_t)
 If both types have the same precision, the result is the fast type (e.g. decimal32_t + decimal_fast32_t -> decimal_fast32_t).
@@ -165,6 +166,25 @@ A fast type has no subnormal values, so such a result can be zero where the IEEE
 
 A compound assignment `+=`, `-=`, `*=` or `/=` with another decimal type computes the binary operation in that result type, and then converts the result to the type of the left operand (e.g. `d32 += d64` assigns `static_cast<decimal32_t>(d32 + d64)`, and `d32 += f32` with a `decimal_fast32_t` computes in `decimal_fast32_t`).
 `%=` has no overload for another decimal type, so its right operand must convert implicitly to the type of the left operand (e.g. `d64 %= d32` compiles, and `d32 %= d64` does not).
+
+An exact result of `+`, `-`, `*` or `/` with `decimal32_t`, `decimal64_t` or `decimal128_t` has the exponent that IEEE 754 prefers, or the nearest exponent that holds all its digits.
+That exponent is the smaller exponent of the operands for `+` and `-`, the sum of the exponents for `*`, and their difference for `/`.
+A finite value divided by an infinity is a zero with the smallest exponent of the type.
+The rule uses an integer operand after its conversion: an integer of at most the precision of the type has exponent 0, and a wider integer is rounded to that precision.
+A normal inexact result has all the digits of the type.
+A subnormal result can have fewer digits, and an inexact result can underflow to zero.
+An overflow gives an infinity, or the largest finite value of that sign if the rounding mode rounds toward zero for that sign.
+The exponent does not change the value, but `quantexp` shows it:
+
+[source, c++]
+----
+quantexp(decimal32_t{15, -1} + decimal32_t{1}); // -1, the sum is 2.5
+quantexp(decimal32_t{1} / decimal32_t{4});      // -2, the quotient is 0.25
+quantexp(decimal32_t{1} / decimal32_t{1});      // 0, the quotient is 1
+quantexp(decimal32_t{2} / decimal32_t{3});      // -7, the quotient is 0.6666667
+quantexp(decimal32_t{1234567, 1} - 12345670);   // 1, the integer converts to 1234567e1
+quantexp(decimal32_t{0, 5} * 12345670);         // 6, the same converted exponent of 1
+----
 
 == 3.2.10 Note
 
