@@ -40,6 +40,11 @@ void test_wide(const Integer big)
     test_operand(x, -(big + 5));
     test_operand(x, big * 9 + 15);
     test_operand(x, -(big / 10 + 5));
+
+    // The limit of a short operand: p digits, and 10^p
+    test_operand(x, big / 10 - 1);
+    test_operand(x, -(big / 10 - 1));
+    test_operand(x, big / 10);
 }
 
 // A short operand converts exactly, and a zero operand takes the other path
@@ -214,6 +219,8 @@ int main()
 
     test_zero_dividend<decimal128_t, int>();
     test_zero_dividend<decimal128_t, boost::int128::int128_t>();
+    test_zero_dividend_fast<decimal_fast32_t, decimal32_t>();
+    test_zero_dividend_fast<decimal_fast64_t, decimal64_t>();
     test_zero_dividend_fast<decimal_fast128_t, decimal128_t>();
 
     test_preferred_exponent<decimal32_t>();
