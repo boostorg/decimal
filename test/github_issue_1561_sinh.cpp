@@ -71,6 +71,11 @@ void test_nearest()
     BOOST_TEST_EQ(cosh(-1000_DD), std::numeric_limits<decimal64_t>::infinity());
     #endif
     BOOST_TEST_EQ(sinh(1.5e-15_DL), "1.500000000000000000000000000000563e-15"_DL);
+    // Arguments found to put the result next to a rounding boundary, closer than three words tell apart: the
+    // inverse function of the boundary in five words gives the side
+    BOOST_TEST_EQ(sinh("1.213007565989904394320822227266422"_DL), "1.533141941150393578165519062209847"_DL);
+    BOOST_TEST_EQ(sinh("-0.08990000000000000000123932595280679"_DL), "-0.09002114439398266797474887214978883"_DL);
+    BOOST_TEST_EQ(cosh("1.213007565989904346880021586193634"_DL), "1.830443719898100723749207998915403"_DL);
 }
 
 void test_directed()
@@ -83,12 +88,17 @@ void test_directed()
     BOOST_TEST_EQ(sinh(3e-390_DD), 3.00000001e-390_DD);
     BOOST_TEST_EQ(cosh(3e-390_DD), 1.000000000000001_DD);
     BOOST_TEST_EQ(cosh(0.5_DF), 1.127626_DF);
+    // Arguments found to put the result next to a representable value, closer than three words tell apart
+    BOOST_TEST_EQ(sinh("1.213007565989904332129728206265427"_DL), "1.533141941150393464328221577876254"_DL);
+    BOOST_TEST_EQ(cosh("1.213007565989904344488140291211737"_DL), "1.830443719898100720082114467325541"_DL);
 
     fesetround(rounding_mode::fe_dec_downward);
     BOOST_TEST_EQ(cosh(1e-14_DL), "1.000000000000000000000000000050000"_DL);
     BOOST_TEST_EQ(cosh(1e-30_DD), 1_DD);
     BOOST_TEST_EQ(sinh(-1e-30_DD), -1.000000000000001e-30_DD);
     BOOST_TEST_EQ(cosh(0.5_DF), 1.127625_DF);
+    BOOST_TEST_EQ(sinh("1.213007565989904332129728206265427"_DL), "1.533141941150393464328221577876253"_DL);
+    BOOST_TEST_EQ(cosh("1.213007565989904344488140291211737"_DL), "1.830443719898100720082114467325540"_DL);
     BOOST_TEST_EQ(sinh(1000_DD), (std::numeric_limits<decimal64_t>::max)());
     #ifndef BOOST_DECIMAL_FAST_MATH
     BOOST_TEST_EQ(sinh(-1000_DD), -std::numeric_limits<decimal64_t>::infinity());

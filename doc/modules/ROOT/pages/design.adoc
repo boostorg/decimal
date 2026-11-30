@@ -45,7 +45,6 @@ It does not include the arguments with an exact result: 1, the powers of 10 for 
 For `decimal32_t`, the search computes each argument.
 For `decimal64_t`, it does not: a lattice method finds all the arguments whose result is within 10^-15^ ULP of a rounding boundary, and the search checks each of these.
 This search is a test of the arguments, not a proof of the error bound, and it is not in this repository.
-For the 128-bit types, `exp`, `exp2`, `expm1`, `sinh`, `cosh` and `tanh` have known arguments with a result next to the correctly rounded value.
 `sqrt` and `cbrt` are correctly rounded for finite arguments in their canonical encoding, when they compute in the type of the argument.
 
 The other elementary and special functions, such as `pow`, `sin` and `tgamma`, do not meet the definition of correctly rounded.
