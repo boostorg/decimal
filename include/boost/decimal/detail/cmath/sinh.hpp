@@ -8,6 +8,7 @@
 
 #include <boost/decimal/fwd.hpp> // NOLINT(llvm-include-order)
 #include <boost/decimal/detail/cmath/exp.hpp>
+#include <boost/decimal/detail/cmath/asinh.hpp>
 #include <boost/decimal/detail/concepts.hpp>
 #include <boost/decimal/detail/check_non_finite.hpp>
 #include <boost/decimal/detail/config.hpp>
@@ -187,6 +188,19 @@ constexpr auto sinh_cosh_precise_try(const boost::int128::uint128_t& sig, const 
     return true;
 }
 
+// Whether sinh(|x|) >= b * 10^q, or cosh(x) >= b * 10^q with is_cosh, for |x| = sig * 10^-k with the integer part whole
+// and a rounding boundary b from 10^36 to 10^38: |x| >= asinh(b * 10^q), or acosh(b * 10^q). These take b as p = 36
+// digits, or 10^36: b is a multiple of 10 below 10^37, and of 100 from there on.
+BOOST_DECIMAL_NO_INLINE constexpr auto sinh_cosh_reaches(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const bool is_cosh,
+                                                         const boost::int128::uint128_t& b, const int q) noexcept -> bool
+{
+    constexpr int p {36};
+    const bool low {b < pow10(static_cast<boost::int128::uint128_t>(p + 1))};
+    const auto c {b / (low ? 10U : 100U)};
+    const int e {q + (low ? 1 : 2)};
+    return exp_wide_reaches(exp_wide_arg(sig, k, whole), false, is_cosh ? log_detail::log_root_sum<5, true>(c, p, e + p) : log_detail::asinh_ln<5>(c, e, p));
+}
+
 // sinh(|x|) for is_cosh false and cosh(x) for is_cosh true, for a finite x != 0, rounded once in the
 // current mode with the sign neg
 template <typename T>
@@ -288,7 +302,19 @@ constexpr auto sinh_cosh_fixed(const T x, const bool is_cosh, const bool neg) no
     }
 
     const auto r {sinh_cosh_parts(whole, frac, is_cosh)};
-    return fx_round<T>(static_cast<digits_type>(fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10)) * 4U, r.f)), r.exp10 - scale10, neg);
+    std::uint64_t rest {};
+    const auto d {fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10)) * 4U, r.f, rest)};
+    int q {r.exp10 - scale10};
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))
+    {
+        // Next to a rounding boundary b, the digits are b where |x| >= asinh(b), or acosh(b), in five words, else b - 1
+        boost::int128::uint128_t b {};
+        if (exp_next_to_boundary(d, rest, q, b))
+        {
+            return fx_round<T>(static_cast<digits_type>(sinh_cosh_reaches(sig, k, whole, is_cosh, b, q) ? b : b - 1U), q, neg);
+        }
+    }
+    return fx_round<T>(static_cast<digits_type>(d), q, neg);
 }
 
 } // namespace exp_detail

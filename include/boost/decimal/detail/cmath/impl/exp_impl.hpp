@@ -10,6 +10,7 @@
 #include <boost/decimal/detail/int128.hpp>
 #include <boost/decimal/detail/power_tables.hpp>
 #include <boost/decimal/detail/cmath/frexp10.hpp>
+#include <boost/decimal/detail/cmath/log.hpp>
 #include <boost/decimal/detail/cmath/impl/fixed_point.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
@@ -219,6 +220,13 @@ constexpr auto exp10_digits(const exp_mantissa<words>& t, const int scale10) noe
     return fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10)) << (t.a + 1U), fx_shr(t.m, 1U));
 }
 
+// The same, with the next 64 bits of the fraction in rest
+template <int words>
+constexpr auto exp10_digits(const exp_mantissa<words>& t, const int scale10, std::uint64_t& rest) noexcept -> boost::int128::uint128_t
+{
+    return fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10)) << (t.a + 1U), fx_shr(t.m, 1U), rest);
+}
+
 // For |x| = sig * 10^-k with sig below 10^16 and 12 <= k <= 32, exp10 + f = x c with c = log10(e) or log10(2), from
 // one product with c * 10^-k from the table: f log2(10) = a + i/16 + j/256 - v, and the result is 256 v ln(2)
 template <bool Base2, bool Narrow>
@@ -336,6 +344,64 @@ constexpr auto exp_near_boundary(const boost::int128::uint128_t& d) noexcept -> 
     return rest < w || rest > unit - w;
 }
 
+// For decimal128_t, the digits of the three-word values of exp, sinh, cosh, tanh and expm1 are below 2^32 units of
+// the next 64 bits of the fraction off: 10^f is below 2^-159 off. The test of a rounding boundary takes 2^34 units.
+constexpr std::uint64_t exp_window {UINT64_C(1) << 34U};
+
+// Whether the 36 to 39 digits d, with the next 64 bits of the fraction in rest, are within exp_window of a rounding
+// boundary of decimal128_t. Then b is that boundary, with one more digit and q one less for a d of 36 digits.
+BOOST_DECIMAL_NO_INLINE constexpr auto exp_boundary_of(boost::int128::uint128_t d, std::uint64_t rest, int& q, boost::int128::uint128_t& b) noexcept -> bool
+{
+    const bool more {d < pow10(static_cast<boost::int128::uint128_t>(36))};
+    if (more)
+    {
+        const auto t {static_cast<boost::int128::uint128_t>(rest) * 10U};
+        d = d * 10U + t.high;
+        rest = t.low;
+    }
+    if (!fx_near_rounding(d, rest, exp_window))
+    {
+        return false;
+    }
+    b = rest < exp_window ? d : d + 1U;
+    q -= more ? 1 : 0;
+    return true;
+}
+
+// The same with a first test of the fraction alone, which is within exp_window of 0 or of 1 for one value in 2^29:
+// the rest of the test stays out of the caller. A d of 36 digits takes rest * 10 modulo 2^64.
+constexpr auto exp_next_to_boundary(const boost::int128::uint128_t& d, const std::uint64_t rest, int& q, boost::int128::uint128_t& b) noexcept -> bool
+{
+    const std::uint64_t r {d < pow10(static_cast<boost::int128::uint128_t>(36)) ? rest * 10U : rest};
+    if (BOOST_DECIMAL_UNLIKELY(r < exp_window || r > ~exp_window))
+    {
+        return exp_boundary_of(d, rest, q, b);
+    }
+    return false;
+}
+
+// |x| = sig * 10^-k with the integer part whole, in five words
+BOOST_DECIMAL_NO_INLINE constexpr auto exp_wide_arg(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole) noexcept -> fx_wide<5>
+{
+    const auto rest {k < 39 ? sig - static_cast<boost::int128::uint128_t>(whole) * pow10(static_cast<boost::int128::uint128_t>(k)) : sig};
+    return fx_wide_add(fx_wide_int<5>(whole), fx_widen(log_detail::log_from_decimal<5>(rest, k)));
+}
+
+// Whether x >= l, or -x >= l with neg. For an increasing f and l = f^-1(b) in five words, f(x) >= b: the three-word
+// digits next to the rounding boundary b are then b, else b - 1.
+constexpr auto exp_wide_reaches(const fx_wide<5>& x, const bool neg, const fx_wide<5>& l) noexcept -> bool
+{
+    return (fx_wide_add(neg ? fx_wide_negate(x) : x, l, true).w[5] >> 63U) == 0U;
+}
+
+// Whether exp(x) >= b * 10^q, or 2^x >= b * 10^q with base2, for |x| = sig * 10^-k with the integer part whole, the
+// sign neg and b below 2^127: x >= log(b * 10^q)
+BOOST_DECIMAL_NO_INLINE constexpr auto exp_reaches(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const bool neg,
+                                                   const boost::int128::uint128_t& b, const int q, const bool base2) noexcept -> bool
+{
+    return exp_wide_reaches(exp_wide_arg(sig, k, whole), neg, log_detail::log_wide_of<5>(b, q, base2 ? log_detail::log_base::two : log_detail::log_base::e));
+}
+
 // exp_fixed past its first try in one word, for |x| = sig * 10^-k
 template <typename T, bool Base2>
 constexpr auto exp_wide_stage(const boost::int128::uint128_t& sig, const int k, const bool neg) noexcept -> T
@@ -368,7 +434,8 @@ constexpr auto exp_wide_stage(const boost::int128::uint128_t& sig, const int k, 
 
     // Two words take the precise series: next to a tie, 1 + x + x^2 / 2 for a small x needs 32 digits
     const auto y {exp_log10_signed<words>(sig, k, whole, c, neg)};
-    const auto d {exp10_digits(exp10_frac<words, (words == 2)>(y.f), scale10)};
+    std::uint64_t rest {};
+    const auto d {exp10_digits(exp10_frac<words, (words == 2)>(y.f), scale10, rest)};
     BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words > 1))
     {
         // Next to a rounding boundary for a small x, exp(x) = 1 + x S with S = expm1(x) / x, and 2^x = 1 + x ln(2) S at
@@ -397,6 +464,16 @@ constexpr auto exp_wide_stage(const boost::int128::uint128_t& sig, const int k, 
                 const auto one {pow10(static_cast<boost::int128::uint128_t>(neg ? 38 : 37))};
                 return fx_round<T>(static_cast<digits_type>(fx_lead_digits(one, g, a, neg)), neg ? -38 : -37, false);
             }
+        }
+    }
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))
+    {
+        // Next to a rounding boundary b, the digits are b where x >= log(b) with the logarithm in five words, else b - 1
+        int q {y.exp10 - scale10};
+        boost::int128::uint128_t b {};
+        if (exp_next_to_boundary(d, rest, q, b))
+        {
+            return fx_round<T>(static_cast<digits_type>(exp_reaches(sig, k, whole, neg, b, q, Base2) ? b : b - 1U), q, false);
         }
     }
     return fx_round<T>(static_cast<digits_type>(d), y.exp10 - scale10, false);

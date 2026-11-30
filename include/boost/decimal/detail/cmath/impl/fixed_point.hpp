@@ -993,6 +993,32 @@ constexpr auto fx_near_boundary(const boost::int128::uint128_t& sig, const std::
     return r < w || r > m - w;
 }
 
+// fx_near_boundary with the boundaries of the current mode only, for decimal128_t: the odd multiples of m for the nearest
+// modes, else the even ones, and for the nearest modes sig within w above 10^36, 10^37 or 10^38, below which the
+// boundaries are closer. Fewer digits round at multiples of m of either parity.
+template <typename T>
+constexpr auto fx_near_boundary_mode(const boost::int128::uint128_t& sig, const std::uint64_t w = 8U) noexcept -> bool
+{
+    BOOST_DECIMAL_IF_CONSTEXPR (precision_v<T> < 34)
+    {
+        return fx_near_boundary(sig, w);
+    }
+    else
+    {
+        // sig modulo 2m from sig modulo 100000, with 2^64 = 51616 (mod 100000): for x below 2^18 the quotient by 2m is
+        // (x * c) >> 40 with c = ceil(2^40 / 2m), as x / 2^40 is below 1 / 2m
+        constexpr std::uint64_t mod[3] {UINT64_C(1000), UINT64_C(10000), UINT64_C(100000)};
+        constexpr std::uint64_t inv[3] {UINT64_C(1099511628), UINT64_C(109951163), UINT64_C(10995117)};
+        const std::size_t i {sig < pow10(static_cast<boost::int128::uint128_t>(37)) ? 0U : sig < pow10(static_cast<boost::int128::uint128_t>(38)) ? 1U : 2U};
+        // Not const, as current_rounding_mode says
+        auto mode {current_rounding_mode()};
+        const bool nearest {mode == rounding_mode::fe_dec_to_nearest || mode == rounding_mode::fe_dec_to_nearest_from_zero};
+        const std::uint64_t x {((sig.high % 100000U) * 51616U + sig.low % 100000U) % 100000U + (nearest ? mod[i] / 2U : 0U)};
+        const std::uint64_t r {x - ((x * inv[i]) >> 40U) * mod[i]};
+        return r < w || r > mod[i] - w || (nearest && sig < pow10(static_cast<boost::int128::uint128_t>(36 + static_cast<int>(i))) + w);
+    }
+}
+
 // For decimal32_t and decimal64_t, sig * 10^e with an error below w units, rounded once in out where sig has 19 digits,
 // no multiple of 5 * 10^k (a rounding boundary, with k = 18 - precision) is next to it, and the result is not subnormal
 template <typename T>
@@ -1002,6 +1028,25 @@ constexpr auto fx_try_round(const std::uint64_t sig, const int e, const bool neg
     const auto unit {pow10(static_cast<std::uint64_t>(k))};
     const std::uint64_t r {sig % (5U * unit)};
     if (r < w || r > 5U * unit - w || e + k + 1 < etiny_v<T>)
+    {
+        return false;
+    }
+    out = fx_round_kept<T>(sig / unit, e + k, neg);
+    return true;
+}
+
+// fx_try_round with the boundaries of the current mode only: the odd multiples of 5 * 10^k for the nearest modes, else
+// the even ones. The nearest modes also need sig w above 10^18, as the value below it has boundaries 10 times as close.
+template <typename T>
+constexpr auto fx_try_round_mode(const std::uint64_t sig, const int e, const bool neg, const std::uint64_t w, T& out) noexcept -> bool
+{
+    constexpr int k {precision_v<T> < 18 ? 18 - precision_v<T> : 0};
+    const auto unit {pow10(static_cast<std::uint64_t>(k))};
+    // Not const, as current_rounding_mode says
+    auto mode {current_rounding_mode()};
+    const bool nearest {mode == rounding_mode::fe_dec_to_nearest || mode == rounding_mode::fe_dec_to_nearest_from_zero};
+    const std::uint64_t r {(nearest ? sig + 5U * unit : sig) % (10U * unit)};
+    if (r < w || r > 10U * unit - w || (nearest && sig < pow10(static_cast<std::uint64_t>(18)) + w) || e + k + 1 < etiny_v<T>)
     {
         return false;
     }
