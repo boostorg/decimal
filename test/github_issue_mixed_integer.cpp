@@ -4,6 +4,7 @@
 //
 // See: https://github.com/boostorg/decimal/issues/1572
 //      https://github.com/boostorg/decimal/issues/1573
+//      https://github.com/boostorg/decimal/issues/1574
 
 #include <boost/decimal.hpp>
 #include <boost/core/lightweight_test.hpp>
@@ -24,6 +25,8 @@ void test_operand(const T x, const Integer n)
     BOOST_TEST_EQ(n - x, dn - x);
     BOOST_TEST_EQ(x * n, x * dn);
     BOOST_TEST_EQ(n * x, dn * x);
+    BOOST_TEST_EQ(x / n, x / dn);
+    BOOST_TEST_EQ(n / x, dn / x);
 }
 
 // big is 10^(p + 1), so each operand has more digits than T and the conversion rounds it
@@ -77,6 +80,22 @@ void test_zero_product_fast()
     BOOST_TEST_EQ(quantexp(static_cast<IEEE>(0U * T{-3})), quantexp(static_cast<IEEE>(T{0} * T{-3})));
 }
 
+// A zero dividend keeps exponent 0, as a decimal zero does
+template <typename T, typename Integer>
+void test_zero_dividend()
+{
+    BOOST_TEST_EQ(quantexp(Integer{0} / T{2}), 0);
+    BOOST_TEST_EQ(quantexp(Integer{0} / T{25, -1}), quantexp(T{0} / T{25, -1}));
+}
+
+// A fast type shows the exponent of a zero after a conversion to the IEEE type
+template <typename T, typename IEEE>
+void test_zero_dividend_fast()
+{
+    BOOST_TEST_EQ(quantexp(static_cast<IEEE>(0 / T{3, -5})), quantexp(static_cast<IEEE>(T{0} / T{3, -5})));
+    BOOST_TEST_EQ(quantexp(static_cast<IEEE>(0U / T{-3})), quantexp(static_cast<IEEE>(T{0} / T{-3})));
+}
+
 // The product has the preferred exponent, the sum of the two exponents (IEEE 754 5.4.1)
 template <typename T>
 void test_preferred_exponent()
@@ -99,6 +118,10 @@ int main()
     test_zero_product_fast<decimal_fast64_t, decimal64_t>();
     test_zero_product_fast<decimal_fast128_t, decimal128_t>();
 
+    test_zero_dividend<decimal128_t, int>();
+    test_zero_dividend<decimal128_t, boost::int128::int128_t>();
+    test_zero_dividend_fast<decimal_fast128_t, decimal128_t>();
+
     test_preferred_exponent<decimal32_t>();
     test_preferred_exponent<decimal64_t>();
     test_preferred_exponent<decimal128_t>();
@@ -111,7 +134,6 @@ int main()
     const auto big128 {boost::int128::int128_t{INT64_C(10000000000000000)} * INT64_C(1000000000000000000) * 10};
     test_all_modes<decimal128_t>(big128);
     test_all_modes<decimal_fast128_t>(big128);
-
 
     return boost::report_errors();
 }
