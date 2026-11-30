@@ -482,6 +482,71 @@ constexpr auto pow_digits(const pow_exponent<words>& y, const std::uint64_t boun
     return pow_exp10<words>(y.t.w, y.neg, bound);
 }
 
+// The next 64 bits of the fraction below the digits of pow_digits, for the test of a rounding boundary
+template <int words>
+constexpr auto pow_fraction(const std::uint64_t (&t)[static_cast<std::size_t>(words + 1)], const bool neg) noexcept -> std::uint64_t
+{
+    fx<words> f {};
+    for (int i {}; i < words; ++i)
+    {
+        f.w[i] = t[i];
+    }
+    f.w[words - 1] &= (UINT64_C(1) << 62U) - 1U;
+    std::uint64_t rest {};
+    static_cast<void>(exp_detail::exp10_digits(exp_detail::exp10_frac<words>(neg ? fx_sub(fx_one<words>(), f) : f), fx_scale10(words), rest));
+    return rest;
+}
+
+// Whether x^y >= b * 10^q for x = sig * 10^e > 0 with p digits, y = sy * 10^ey with the sign neg_y and b below 2^127:
+// y ln(x) >= ln(b * 10^q), with the two in five words. Next to 1, ln(x) = w * ln(1 + w) / w with the exact w = x - 1
+// keeps all digits, as in pow_log10.
+BOOST_DECIMAL_NO_INLINE constexpr auto pow_reaches(const boost::int128::uint128_t& sig, const int e, const int p, const boost::int128::uint128_t& sy, const int ey,
+                                                   const bool neg_y, const boost::int128::uint128_t& b, const int q) noexcept -> bool
+{
+    constexpr int N {5};
+
+    // |y| = u * 10^k with u in [0.1, 1), and t = u |ln(x)| * 10^k
+    const int nds {num_digits(sy)};
+    const auto u {log_detail::log_from_decimal<N>(sy, nds)};
+    int k {ey + nds};
+    fx_wide<N> t {};
+    bool neg_l {};
+    bool is_near {false};
+    if (e == -p || e == 1 - p)
+    {
+        const auto one {pow10(static_cast<boost::int128::uint128_t>(-e))};
+        neg_l = sig < one;
+        const auto d {neg_l ? one - sig : sig - one};
+        if (decimal_tiny(d, e))
+        {
+            const int nd {num_digits(d)};
+            const auto g {log_detail::log_ratio(log_detail::log_from_decimal<N>(d, -e), neg_l)};
+            t = fx_widen(fx_mul(fx_mul(log_detail::log_from_decimal<N>(d, nd), g), u));
+            k += e + nd;
+            is_near = true;
+        }
+    }
+    if (!is_near)
+    {
+        t = fx_wide_mul(fx_wide_abs(log_detail::log_wide_of<N>(sig, e, log_detail::log_base::e), neg_l), u);
+    }
+    if (k > 0)
+    {
+        std::uint64_t carry {};
+        for (int i {}; i <= N; ++i)
+        {
+            const auto v {static_cast<boost::int128::uint128_t>(t.w[i]) * pow10(static_cast<std::uint64_t>(k)) + carry};
+            t.w[i] = v.low;
+            carry = v.high;
+        }
+    }
+    else if (k < 0)
+    {
+        t = fx_wide_mul(t, log_detail::log_from_decimal<N>(1U, -k));
+    }
+    return exp_detail::exp_wide_reaches(t, neg_y != neg_l, log_detail::log_wide_of<N>(b, q, log_detail::log_base::e));
+}
+
 // remove_trailing_zeros, which takes six products, with a quick return where the last digit is not zero
 template <typename Sig>
 constexpr auto pow_trim(const Sig s) noexcept -> remove_trailing_zeros_return<Sig>
@@ -670,6 +735,17 @@ constexpr auto pow_words(const boost::int128::uint128_t& sig, const int e, const
             if (side != 2)
             {
                 return fx_round<T>(side < 0 ? b - 1U : b, r.exp10, neg);
+            }
+            BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))
+            {
+                // With no exact test, where the digits with their error can be on the two sides of the boundary,
+                // x^y >= b for y ln(x) >= ln(b) in five words
+                int q {r.exp10};
+                boost::int128::uint128_t next {};
+                if (exp_detail::exp_next_to_boundary(r.digits, pow_fraction<words>(y.t.w, y.neg), q, next))
+                {
+                    return fx_round<T>(pow_reaches(sig, e, p, sy, ey, neg_y, next, q) ? next : next - 1U, q, neg);
+                }
             }
         }
     }
