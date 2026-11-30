@@ -1131,7 +1131,7 @@ constexpr auto operator+(const decimal_fast128_t& lhs, const Integer rhs) noexce
 
     auto sig_rhs {static_cast<sig_type>(detail::make_positive_unsigned(rhs))};
     exp_type exp_rhs {0};
-    detail::normalize<decimal_fast128_t>(sig_rhs, exp_rhs);
+    detail::normalize<decimal_fast128_t>(sig_rhs, exp_rhs, rhs < 0);
     const detail::decimal_fast128_t_components rhs_components {sig_rhs, exp_rhs, rhs < 0};
 
     return detail::d128_add_impl_new<decimal_fast128_t>(lhs.to_components(), rhs_components);
@@ -1213,7 +1213,7 @@ constexpr auto operator-(const decimal_fast128_t& lhs, const Integer rhs) noexce
 
     auto sig_rhs {static_cast<sig_type>(detail::make_positive_unsigned(rhs))};
     exp_type exp_rhs {0};
-    detail::normalize<decimal_fast128_t>(sig_rhs, exp_rhs);
+    detail::normalize<decimal_fast128_t>(sig_rhs, exp_rhs, rhs < 0);
     const detail::decimal_fast128_t_components rhs_components {sig_rhs, exp_rhs, !(rhs < 0)};
 
     return detail::d128_add_impl_new<decimal_fast128_t>(lhs.to_components(), rhs_components);
@@ -1303,7 +1303,7 @@ constexpr auto operator*(const decimal_fast128_t& lhs, const Integer rhs) noexce
     // A zero keeps exponent 0, as after a conversion to decimal_fast128_t
     if (rhs_sig != 0U)
     {
-        detail::normalize<decimal_fast128_t>(rhs_sig, rhs_exp);
+        detail::normalize<decimal_fast128_t>(rhs_sig, rhs_exp, rhs < 0);
     }
 
     return detail::d128_mul_impl<decimal_fast128_t>(
