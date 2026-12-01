@@ -462,6 +462,13 @@ constexpr auto exp_wide_reaches(const fx_wide<5>& x, const bool neg, const fx_wi
     return (fx_wide_add(neg ? fx_wide_negate(x) : x, l, true).w[5] >> 63U) == 0U;
 }
 
+// ln(v) in five words for 0 < v < 4
+constexpr auto exp_wide_ln(const fx<5>& v) noexcept -> fx_wide<5>
+{
+    const int s {fx_countl_zero(v) - 1};
+    return log_detail::log_wide_of(fx_shift(v, s), -s, 0, log_detail::log_base::e);
+}
+
 // Whether exp(x) >= b * 10^q, or 2^x >= b * 10^q with base2, for |x| = sig * 10^-k with the integer part whole, the
 // sign neg and b below 2^127: x >= log(b * 10^q)
 BOOST_DECIMAL_NO_INLINE constexpr auto exp_reaches(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const bool neg,

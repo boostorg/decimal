@@ -684,7 +684,7 @@ constexpr auto erf_g_asymptotic(const std::uint64_t whole, const fx<N>& frac) no
 // erf(x), or erfc(x) with complement, as digits * 10^exp10 for 0 < |x| < 1: erf(x) = x * s(x^2) by the Taylor series
 // keeps all digits, and erfc(x) = 1 - erf(x)
 template <typename T, int N>
-constexpr auto erf_small_x(const boost::int128::uint128_t& sig, const int e, const bool complement, const bool neg) noexcept -> exp_detail::exp_digits<N>
+constexpr auto erf_small_x(const boost::int128::uint128_t& sig, const int e, const bool complement, const bool neg, std::uint64_t* const rest = nullptr) noexcept -> exp_detail::exp_digits<N>
 {
     constexpr int p {std::numeric_limits<T>::digits10};
     constexpr int scale10 {fx_scale10(N)};
@@ -698,11 +698,12 @@ constexpr auto erf_small_x(const boost::int128::uint128_t& sig, const int e, con
         // m has scale10 + 1 digits where s < 1, else scale10, and one more where m * s has a digit fewer
         int len {s.w[N - 1] >= (UINT64_C(1) << 62U) ? scale10 : scale10 + 1};
         const auto m {sig * pow10(static_cast<boost::int128::uint128_t>(len - p))};
-        auto d {fx_scale(m, s)};
+        // The fraction below the digits is for the last step of decimal128_t only: the tries keep their own fx_scale
+        auto d {rest != nullptr ? fx_scale(m, s, *rest) : fx_scale(m, s)};
         if (d < unit)
         {
             ++len;
-            d = fx_scale(m * 10U, s);
+            d = rest != nullptr ? fx_scale(m * 10U, s, *rest) : fx_scale(m * 10U, s);
         }
         return {static_cast<digits_type>(d), e - (len - p), exp_detail::exp_kind::digits};
     }
@@ -823,7 +824,7 @@ constexpr auto erf_g_fixed(const std::uint64_t whole, const fx<2>& frac, std::tr
 // erf(x), or erfc(x) with complement, in N words for |x| = whole + frac >= 1: erfc(|x|) = exp(-x^2) * g(|x|), erf(x) =
 // 1 - erfc(x) and erfc(-|x|) = 2 - erfc(|x|). Kind below_one where erfc(|x|) cannot change the rounding of 1 or 2.
 template <typename T, int N>
-constexpr auto erf_above_one(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const bool complement, const bool neg) noexcept -> exp_detail::exp_digits<N>
+constexpr auto erf_above_one(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const bool complement, const bool neg, std::uint64_t* const rest = nullptr) noexcept -> exp_detail::exp_digits<N>
 {
     constexpr int p {std::numeric_limits<T>::digits10};
     constexpr int scale10 {fx_scale10(N)};
@@ -846,7 +847,7 @@ constexpr auto erf_above_one(const boost::int128::uint128_t& sig, const int k, c
     }
     if (complement && !neg)
     {
-        return {static_cast<digits_type>(fx_scale(unit * 16U, h)), exp10 - scale10, exp_detail::exp_kind::digits};
+        return {static_cast<digits_type>(rest != nullptr ? fx_scale(unit * 16U, h, *rest) : fx_scale(unit * 16U, h)), exp10 - scale10, exp_detail::exp_kind::digits};
     }
 
     // erfc(|x|) in fixed point. Below 10^-(p + 1) it cannot change the rounding of 1 or 2.
@@ -857,7 +858,14 @@ constexpr auto erf_above_one(const boost::int128::uint128_t& sig, const int k, c
     // erfc(|x|) = 2^a m g * 10^(-y.exp10 - 1) in units of 10^-scale10, or of 10^-(scale10 + 1) for erf(x). It is not
     // an integer, so the floor of 2 - erfc or 1 - erfc is 1 below the difference with the floor of erfc.
     const int s {complement ? scale10 - 1 - y.exp10 : scale10 - y.exp10};
-    const auto c {static_cast<digits_type>(fx_scale(pow10(static_cast<boost::int128::uint128_t>(s)) << r10.a, mg))};
+    const auto scale {pow10(static_cast<boost::int128::uint128_t>(s)) << r10.a};
+    std::uint64_t f {};
+    const auto c {static_cast<digits_type>(rest != nullptr ? fx_scale(scale, mg, f) : fx_scale(scale, mg))};
+    if (rest != nullptr)
+    {
+        // The fraction of 1 - erfc and of 2 - erfc is 1 less that of erfc
+        *rest = ~f;
+    }
     if (complement)
     {
         return {static_cast<digits_type>(unit * 2U) - c - 1U, -scale10, exp_detail::exp_kind::digits};
@@ -902,6 +910,77 @@ template <typename T, typename digits_type>
 constexpr auto just_below_two(const int scale10) noexcept -> T
 {
     return fx_round<T>(static_cast<digits_type>(pow10(static_cast<boost::int128::uint128_t>(scale10)) * 2U - 1U), -scale10, false);
+}
+
+// For a = sig * 10^e below 128 in five words, ln erf(a) for a < 3, else ln erfc(a) with tail. erf(a) = 2 a / sqrt(pi)
+// e^(-a^2) S with S the sum of (2 a^2)^n / (1 * 3 * ... * (2n + 1)), whose terms are scaled by 2^-14 and stay below
+// 1. erfc(a) = e^(-a^2) / (sqrt(pi) t) with the continued fraction t = a + (1/2) / (a + 1 / (a + (3/2) / ...)) from
+// its term 30 + 14000 / a^2 down.
+BOOST_DECIMAL_NO_INLINE constexpr auto erf_ln_wide(const boost::int128::uint128_t& sig, const int e, const bool tail) noexcept -> fx_wide<5>
+{
+    const auto whole {static_cast<std::uint64_t>(exp_detail::exp_whole(sig, -e))};
+    const auto a {exp_detail::exp_wide_arg(sig, -e, whole)};
+    const auto a2 {fx_wide_shl(fx_wide_mul(a, fx_wide_shr(a, 7U)), 7U)};
+    const auto ln_pi {log_detail::log_wide_of(fx_half_pi_wide(), 1, 0, log_detail::log_base::e)};
+    auto r {fx_wide_negate(fx_wide_add(a2, fx_widen(fx_wide_shr(ln_pi, 1U))))};
+    if (!tail)
+    {
+        const auto q {fx_wide_shr(a2, 3U)};
+        fx<5> term {{0U, 0U, 0U, 0U, UINT64_C(1) << 48U}};
+        auto sum {term};
+        for (std::uint64_t n {}; n < 400U && !fx_is_zero(term); ++n)
+        {
+            term = fx_shl(fx_div_small(fx_mul(term, q), 2U * n + 3U), 4U);
+            sum = fx_add(sum, term);
+        }
+        r = fx_wide_add(r, log_detail::log_wide_of<5>(sig * 2U, e, log_detail::log_base::e));
+        r = fx_wide_add(r, log_detail::log_mul_small<5>(fx_table::ln2_wide, 14U));
+        return fx_wide_add(r, exp_detail::exp_wide_ln(sum));
+    }
+    auto t {a};
+    unsigned s {};
+    fx<5> v {};
+    for (std::uint64_t k {30U + 14000U / (whole * whole)};; --k)
+    {
+        // t = v * 2^s with v in [1, 2)
+        s = static_cast<unsigned>(63 - countl_zero((t.w[5] << 2U) | (t.w[4] >> 62U)));
+        v = fx_wide_shr(t, s);
+        if (k == 0U)
+        {
+            break;
+        }
+        t = fx_wide_add(a, log_detail::log_mul_small<5>(fx_shift(fx_recip(v), -static_cast<int>(s) - 1), k));
+    }
+    return fx_wide_add(r, log_detail::log_wide_of(v, static_cast<int>(s), 0, log_detail::log_base::e), true);
+}
+
+// The digits of R = erf(|x|), or with complement erfc(x), next to the rounding boundary B = b * 10^q for |x| = a =
+// sig * 10^e and x < 0 with neg: b where R >= B, else b - 1, from the logarithm of erf(a) or of erfc(a) in five words.
+// 1 - erf(a) >= B is erf(a) <= 1 - B, the same for 1 - erfc(a), and erfc(-a) is 1 + erf(a) and 2 - erfc(a). The digits
+// come from erf(a) and erfc(a) above 10^-35, so B is not 1 or 2.
+BOOST_DECIMAL_NO_INLINE constexpr auto erf_boundary_digits(const boost::int128::uint128_t& sig, const int e, const bool complement, const bool neg,
+                                                           const boost::int128::uint128_t& b, const int q) noexcept -> boost::int128::uint128_t
+{
+    const bool tail {exp_detail::exp_whole(sig, -e) >= 3U};
+    const auto ln {erf_ln_wide(sig, e, tail)};
+    bool reaches {};
+    if (complement && neg)
+    {
+        // B is in (1, 2), with 10^-q of 38 digits
+        const auto one {pow10(static_cast<boost::int128::uint128_t>(-q))};
+        const auto l {log_detail::log_wide_of<5>(tail ? one * 2U - b : b - one, q, log_detail::log_base::e)};
+        reaches = tail ? !exp_detail::exp_wide_reaches(ln, false, l) : exp_detail::exp_wide_reaches(ln, false, l);
+    }
+    else if (complement == tail)
+    {
+        reaches = exp_detail::exp_wide_reaches(ln, false, log_detail::log_wide_of<5>(b, q, log_detail::log_base::e));
+    }
+    else
+    {
+        // R is below 1, and 1 - B in five words takes the place of an exact decimal that 128 bits cannot hold
+        reaches = exp_detail::exp_wide_reaches(exp_detail::exp_wide_ln(fx_sub(fx_one<5>(), log_detail::log_from_decimal<5>(b, -q))), false, ln);
+    }
+    return reaches ? b : b - 1U;
 }
 
 // erf(x), or erfc(x) with complement, for a finite x != 0, rounded once in the current mode. For |x| >= 1, erfc(|x|) =
@@ -961,14 +1040,28 @@ constexpr auto erf_fixed(const T x, const bool complement) noexcept -> T
             if (complement)
             {
                 const auto ax {fx_from_decimal<words>(sig, k)};
-                return fx_round<T>(fx_lead_digits(unit, fx_mul(t, erf_series(fx_mul(ax, ax))), a, !neg), -scale10, false);
+                std::uint64_t rest {};
+                const auto d {fx_lead_digits(unit, fx_mul(t, erf_series(fx_mul(ax, ax))), a, !neg, rest)};
+                // Three words are far below fx_wide_window off: next to a rounding boundary, five words decide
+                boost::int128::uint128_t b {};
+                return fx_round<T>(static_cast<digits_type>(fx_boundary_near(d, rest, b) ? erf_boundary_digits(sig, e, true, neg, b, -scale10) : d), -scale10, false);
             }
             if (a >= 12)
             {
                 return erf_tiny<T>(sig, e, fx_mul(t, t), a, neg);
             }
         }
-        const auto r {erf_small_x<T, words>(sig, e, complement, neg)};
+        std::uint64_t rest {};
+        const auto r {erf_small_x<T, words>(sig, e, complement, neg, &rest)};
+        BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))
+        {
+            // Three words are far below fx_wide_window off: next to a rounding boundary, five words decide
+            boost::int128::uint128_t b {};
+            if (fx_boundary_near(r.digits, rest, b))
+            {
+                return fx_round<T>(static_cast<digits_type>(erf_boundary_digits(sig, e, complement, neg, b, r.exp10)), r.exp10, !complement && neg);
+            }
+        }
         return fx_round<T>(r.digits, r.exp10, !complement && neg);
     }
 
@@ -1037,10 +1130,20 @@ constexpr auto erf_fixed(const T x, const bool complement) noexcept -> T
             }
         }
     }
-    const auto r {erf_above_one<T, words>(sig, k, whole, complement, neg)};
+    std::uint64_t rest {};
+    const auto r {erf_above_one<T, words>(sig, k, whole, complement, neg, &rest)};
     if (r.kind != exp_detail::exp_kind::digits)
     {
         return complement ? just_below_two<T, digits_type>(scale10) : exp_detail::just_below_one<T, digits_type>(scale10, neg);
+    }
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))
+    {
+        // The same next to a rounding boundary for |x| >= 1
+        boost::int128::uint128_t b {};
+        if (fx_boundary_near(r.digits, rest, b))
+        {
+            return fx_round<T>(static_cast<digits_type>(erf_boundary_digits(sig, e, complement, neg, b, r.exp10)), r.exp10, !complement && neg);
+        }
     }
     return fx_round<T>(r.digits, r.exp10, !complement && neg);
 }

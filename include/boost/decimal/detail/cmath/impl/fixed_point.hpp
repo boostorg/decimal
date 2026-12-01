@@ -14,6 +14,7 @@
 #include <boost/decimal/detail/attributes.hpp>
 #include <boost/decimal/detail/fenv_rounding.hpp>
 #include <boost/decimal/detail/add_impl.hpp>
+#include <boost/decimal/detail/u256.hpp>
 #include <boost/decimal/detail/cmath/impl/fixed_point_tables.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
@@ -936,6 +937,28 @@ constexpr auto fx_lead_digits(const boost::int128::uint128_t& m, const fx<N>& g,
     return sub ? m - q - 1U : m + q;
 }
 
+// The same with the next 64 bits of the fraction in rest
+template <int N>
+constexpr auto fx_lead_digits(const boost::int128::uint128_t& m, const fx<N>& g, const int s, const bool sub, std::uint64_t& rest) noexcept -> boost::int128::uint128_t
+{
+    std::uint64_t f {};
+    const auto d {fx_scale(m, g, f)};
+    boost::int128::uint128_t q {};
+    if (s < 39)
+    {
+        // d + f / 2^64 over 10^s: the quotient and the first 64 bits of its fraction
+        const auto ten {pow10(static_cast<boost::int128::uint128_t>(s))};
+        q = d / ten;
+        f = impl::div_mod(u256 {0U, (d - q * ten).high, (d - q * ten).low, f}, ten).quotient.bytes[0];
+    }
+    else
+    {
+        f = 0U;
+    }
+    rest = sub ? ~f : f;
+    return sub ? m - q - 1U : m + q;
+}
+
 // x = sig * 10^-k = t * 10^-a with t in [0.1, 1), as t in N words, and a in a
 template <int N>
 constexpr auto fx_lead_t(const boost::int128::uint128_t& sig, const int k, int& a) noexcept -> fx<N>
@@ -1399,6 +1422,25 @@ constexpr auto fx_boundary_near(const boost::int128::uint128_t& sig, boost::int1
 // For decimal128_t, the window of the next 64 bits of the fraction below the digits of a three-word result, in which a
 // wider step decides the rounding: 2^-16 units of the digits, far above the error of three words
 constexpr std::uint64_t fx_wide_window {UINT64_C(1) << 48U};
+
+// Whether digits of 37 to 39 digits, with the next 64 bits of the fraction in rest, are within window of a rounding
+// boundary of decimal128_t, and then that boundary in b
+constexpr auto fx_boundary_near(const boost::int128::uint128_t& digits, const std::uint64_t rest, boost::int128::uint128_t& b, const std::uint64_t window = fx_wide_window) noexcept -> bool
+{
+    if (rest >= window && rest <= ~window)
+    {
+        return false;
+    }
+    const bool low {rest < window};
+    std::uint64_t m {};
+    const auto r {fx_boundary_rest(digits, m)};
+    if (r != (low ? 0U : m - 1U))
+    {
+        return false;
+    }
+    b = low ? digits : digits + 1U;
+    return true;
+}
 
 // Whether digits of 37 to 39 digits can be next to a rounding boundary of decimal128_t, with an error below w units of
 // rest, the next 64 bits of the fraction below the digits: only where the digits are next to a boundary
