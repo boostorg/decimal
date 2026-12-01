@@ -122,7 +122,7 @@ constexpr auto tanh_word_digits(const std::uint64_t sig, const int k) noexcept -
 template <typename T>
 constexpr auto tanh_try(const boost::int128::uint128_t& sig, const int e, const fx<1>& frac, const bool neg, T& out) noexcept -> bool
 {
-    return exp_try_scale(sig, e, tanh_small<1, 10U>(frac), neg, 8U, out);
+    return fx_try_scale1(sig, e, tanh_small<1, 10U>(frac), neg, 8U, out);
 }
 
 // For decimal128_t and |x| >= 1/2, tanh(|x|) in two words with the precise series of exp, rounded once in out where it

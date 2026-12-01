@@ -145,8 +145,8 @@ constexpr auto sinh_cosh_try(const boost::int128::uint128_t& sig, const int e, c
     const bool half {frac.w[0] < (UINT64_C(1) << 61U)};
     const bool below {half || frac.w[0] < (UINT64_C(3) << 60U)};
     const fx<1> c {{half ? 1U : below ? 2U : 9U}};
-    return is_cosh ? exp_try_round(pow10(static_cast<sig_type>(18)), sinh_cosh_series<1, 5U>(frac, true), -18, neg, 4U, out)
-                   : exp_try_scale(sig, e, fx_add(sinh_cosh_series<1, 10U>(frac, false), c), neg, half ? 2U : below ? 3U : 10U, out);
+    return is_cosh ? fx_try_scale(pow10(static_cast<sig_type>(18)), sinh_cosh_series<1, 5U>(frac, true), -18, neg, 4U, out)
+                   : fx_try_scale1(sig, e, fx_add(sinh_cosh_series<1, 10U>(frac, false), c), neg, half ? 2U : below ? 3U : 10U, out);
 }
 
 // For decimal128_t and |x| >= 1/16, sinh(|x|) or cosh(x) in two words with the precise series of exp, rounded once in

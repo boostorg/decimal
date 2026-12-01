@@ -829,6 +829,38 @@ constexpr auto fx_try_round(const std::uint64_t sig, const int e, const bool neg
     return true;
 }
 
+// For decimal32_t and decimal64_t, m * s * 10^e10 for an exact m and s with an error below err units of 2^-62, rounded
+// once in out where it cannot be next to a rounding boundary: 19 digits from m * s with m * s in [10^17, 10^20)
+template <typename T>
+constexpr auto fx_try_scale(boost::int128::uint128_t m, const fx<1>& s, int e10, const bool neg, const std::uint64_t err, T& out) noexcept -> bool
+{
+    using sig_type = boost::int128::uint128_t;
+
+    auto d {fx_scale(m, s)};
+    if (d < pow10(static_cast<sig_type>(18)))
+    {
+        m *= 10U;
+        --e10;
+        d = fx_scale(m, s);
+    }
+    auto w {((m * err) >> 62U).low + 2U};
+    if (d >= pow10(static_cast<sig_type>(19)))
+    {
+        d /= 10U;
+        ++e10;
+        w = w / 10U + 2U;
+    }
+    return fx_try_round(d.low, e10, neg, w, out);
+}
+
+// The same for sig * 10^e * s, where sig has the digits of T: for decimal128_t, sig stays as it is and no try rounds
+template <typename T>
+constexpr auto fx_try_scale1(const boost::int128::uint128_t& sig, const int e, const fx<1>& s, const bool neg, const std::uint64_t err, T& out) noexcept -> bool
+{
+    constexpr int up {precision_v<T> < 19 ? 19 - precision_v<T> : 0};
+    return fx_try_scale(sig * pow10(static_cast<boost::int128::uint128_t>(up)), s, e - up, neg, err, out);
+}
+
 // N + 1 words in two's complement with the scale of fx<N>: the extra word and the two top bits of word N - 1 hold the
 // integer part. fx<N + 1> stays below 4, but logs, exp arguments and Stirling sums need an integer part up to 2^65.
 template <int N>
