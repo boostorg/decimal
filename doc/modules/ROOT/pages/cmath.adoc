@@ -12,7 +12,14 @@ Decimal contains overloads for all functions from `<cmath>`, and they have the s
 They are also all constexpr with pass:[C++14] unlike the built-in floating point types which require either pass:[C++23] or 26.
 Additionally, all functions are marked `noexcept`.
 
-All of these functions are impacted by the global rounding mode as described in xref:cfenv.adoc[rounding modes] as well as the `DEC_FLT_EVAL_METHOD` from xref:cfloat.adoc[evaluation methods].
+The functions that round use the global rounding mode as described in xref:cfenv.adoc[rounding modes], except those with a fixed rule, such as `round`.
+A constant evaluation uses the rounding mode that the `BOOST_DECIMAL_FE_DEC_*` macros select, which is to nearest by default.
+At run time, `fesetround` changes the mode only where `BOOST_DECIMAL_NO_CONSTEVAL_DETECTION` is not defined, see xref:cfenv.adoc[rounding modes].
+Most elementary and special functions also use `BOOST_DECIMAL_DEC_EVAL_METHOD`, see xref:cfloat.adoc[evaluation methods].
+
+With xref:config.adoc#configuration_user[`BOOST_DECIMAL_FAST_MATH`], the functions do not check for special values.
+The results for zero, infinity, NaN and arguments outside the domain are then outside the contract of the functions, and they are different from one function to the next.
+For example, `log10(0)` gives 0, `log(0)` gives an encoding of negative infinity, and `atanh(1)` gives 0.
 
 == Basic Operations
 [#basic_cmath_ops]
@@ -713,6 +720,10 @@ constexpr auto frexp10(Decimal num, int* expptr) noexcept;
 
 This function is very similar to https://en.cppreference.com/w/cpp/numeric/math/frexp[frexp], but returns the significand and an integral power of 10 since the `FLT_RADIX` of this type is 10.
 The significand is normalized to the number of digits of precision the type has (e.g. for decimal32_t it is [1'000'000, 9'999'999]).
+For a zero `num`, the significand is 0 and `*expptr` is 0.
+Where `BOOST_DECIMAL_FAST_MATH` is not defined, for infinity and NaN the significand is the maximum of the significand type and `*expptr` is 0.
+Only raw bits, for example from `from_bits`, can store a coefficient above the precision of the type.
+For such an encoding, `frexp10` rounds the coefficient to the precision in the current rounding mode, so the result is not always equal to `num`.
 For further discussion on normalized form see the page on xref:cohorts.adoc[cohorts].
 
 === `normalize`

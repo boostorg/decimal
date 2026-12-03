@@ -75,7 +75,7 @@ constexpr auto expm1_try(const boost::int128::uint128_t& sig, const int e, const
         // (-38.3, 0] for 0 < x below 1/2, 3/4 or 1, so c centers it
         const bool below {half || frac.w[0] < (UINT64_C(3) << 60U)};
         const fx<1> c {{neg ? 0U : half ? 2U : below ? 4U : 19U}};
-        return exp_try_round(sig * 1000U, fx_add(expm1_small<1, 10U>(frac, neg), c), e - 3, neg, half ? 3U : below ? 5U : 20U, out);
+        return fx_try_scale(sig * 1000U, fx_add(expm1_small<1, 10U>(frac, neg), c), e - 3, neg, half ? 3U : below ? 5U : 20U, out);
     }
 
     const auto y {exp_log10(whole, frac, fx_table::log10_e)};

@@ -459,6 +459,16 @@ void test_scalbn_non_canonical(const Dec nc)
     BOOST_TEST_EQ(quantexp(scalbn(nc, min_quantexp - max_quantexp)), min_quantexp);
 }
 
+// A deviation from IEEE 754 for the same encodings: frexp10 keeps its old result, the significand narrowed by one digit,
+// not the value zero. Thus the functions in fixed point get at most the precision of the type.
+template <typename Dec>
+void test_frexp10_non_canonical(const Dec nc, const typename Dec::significand_type narrow)
+{
+    int e {};
+    BOOST_TEST(frexp10(nc, &e) == narrow);
+    BOOST_TEST_EQ(e, 1);
+}
+
 // The significands next to a change of the encoding or of the word, and the largest one, at each exponent.
 // The result must have the same encoding as the constructor gives, for both signs.
 template <typename Dec, typename Sig>
@@ -1700,6 +1710,13 @@ int main()
     test_scalbn_non_canonical(from_bits(UINT64_C(0x6000000000000000) | (UINT64_C(398) << 51) | UINT64_C(0x386F26FC10000)));
     test_scalbn_non_canonical(from_bits(boost::int128::uint128_t {(UINT64_C(6176) << 49) | UINT64_C(0x1ED09BEAD87C0), UINT64_C(0x378D8E6400000000)}));
     test_scalbn_non_canonical(from_bits(boost::int128::uint128_t {UINT64_C(0x6000000000000000) | (UINT64_C(6176) << 47), 0U}));
+    // The second argument is the significand without its last digit: 10^6, 10^15, 10^33 and 2^113 / 10
+    test_frexp10_non_canonical(from_bits(UINT32_C(0x60000000) | (UINT32_C(101) << 21) | UINT32_C(0x189680)), UINT32_C(1000000));
+    test_frexp10_non_canonical(from_bits(UINT64_C(0x6000000000000000) | (UINT64_C(398) << 51) | UINT64_C(0x386F26FC10000)), UINT64_C(1000000000000000));
+    test_frexp10_non_canonical(from_bits(boost::int128::uint128_t {(UINT64_C(6176) << 49) | UINT64_C(0x1ED09BEAD87C0), UINT64_C(0x378D8E6400000000)}),
+                               boost::int128::uint128_t {UINT64_C(0x314DC6448D93), UINT64_C(0x38C15B0A00000000)});
+    test_frexp10_non_canonical(from_bits(boost::int128::uint128_t {UINT64_C(0x6000000000000000) | (UINT64_C(6176) << 47), 0U}),
+                               boost::int128::uint128_t {UINT64_C(0x333333333333), UINT64_C(0x3333333333333333)});
     test_scalbn_encoding<decimal32_t>({UINT32_C(0x7FFFFF), UINT32_C(0x800000), UINT32_C(9999999)});
     test_scalbn_encoding<decimal64_t>({UINT64_C(0x1FFFFFFFFFFFFF), UINT64_C(0x20000000000000), UINT64_C(9999999999999999)});
     test_scalbn_encoding<decimal128_t>({boost::int128::uint128_t {0U, UINT64_MAX}, boost::int128::uint128_t {1U, 0U},
