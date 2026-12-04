@@ -58,6 +58,11 @@ u256
     BOOST_DECIMAL_CUDA_CONSTEXPR u256(std::uint64_t byte3, std::uint64_t byte2, std::uint64_t byte1, std::uint64_t byte0) noexcept;
     BOOST_DECIMAL_CUDA_CONSTEXPR u256(const int128::uint128_t x) noexcept { bytes[0] = x.low; bytes[1] = x.high; }
     BOOST_DECIMAL_CUDA_CONSTEXPR u256(const std::uint64_t x) noexcept { bytes[0] = x; }
+    #ifdef BOOST_DECIMAL_HAS_INT128
+    // A builtin 128-bit integer goes through int128::uint128_t, not the uint64_t constructor
+    template <typename T, std::enable_if_t<std::is_same<T, builtin_uint128_t>::value || std::is_same<T, builtin_int128_t>::value, bool> = true>
+    BOOST_DECIMAL_CUDA_CONSTEXPR u256(const T x) noexcept : u256(int128::uint128_t{x}) {}
+    #endif
 
     explicit BOOST_DECIMAL_CUDA_CONSTEXPR operator std::uint64_t() const noexcept { return bytes[0]; }
 
@@ -699,6 +704,21 @@ BOOST_DECIMAL_CUDA_CONSTEXPR u256 operator-(const u256& lhs, const u256& rhs) no
 // Multiplication Operators
 //=====================================
 
+// a * b with int128::detail::umul: GCC keeps it in registers, but moves a class product through memory
+BOOST_DECIMAL_CUDA_CONSTEXPR int128::uint128_t umul128(const std::uint64_t a, const std::uint64_t b) noexcept
+{
+    std::uint64_t hi {};
+    const std::uint64_t lo {int128::detail::umul(a, b, hi)};
+    return {hi, lo};
+}
+
+// The low 128 bits of a * b, without the carry out of the high word
+BOOST_DECIMAL_CUDA_CONSTEXPR int128::uint128_t umul128_low(const int128::uint128_t a, const int128::uint128_t b) noexcept
+{
+    const int128::uint128_t low {umul128(a.low, b.low)};
+    return {low.high + a.low * b.high + a.high * b.low, low.low};
+}
+
 namespace impl {
 
 template <std::size_t word_size>
@@ -725,129 +745,23 @@ BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR u256 from_words(const st
     return result;
 }
 
-template <std::size_t u_size, std::size_t v_size>
-BOOST_DECIMAL_CUDA_CONSTEXPR u256 knuth_mulitply(const std::uint32_t (&u)[u_size],
-                              const std::uint32_t (&v)[v_size]) noexcept
-{
-    std::uint32_t w[u_size + v_size] {};
-
-    // M.1
-    for (std::size_t j {}; j < v_size; ++j)
-    {
-        // M.2
-        if (v[j] == 0)
-        {
-            w[j + u_size] = 0u;
-            continue;
-        }
-
-        // M.3
-        std::uint64_t t {};
-        for (std::size_t i {}; i < u_size; ++i)
-        {
-            // M.4
-            t += static_cast<std::uint64_t>(u[i]) * v[j] + w[i + j];
-            w[i + j] = static_cast<std::uint32_t>(t);
-            t >>= 32u;
-        }
-
-        // M.5
-        w[j + u_size] = static_cast<std::uint32_t>(t);
-    }
-
-    return from_words(w);
-}
-
-BOOST_DECIMAL_CUDA_CONSTEXPR void to_words(const u256& x, std::uint32_t (&words)[8]) noexcept
-{
-    #if !defined(BOOST_DECIMAL_NO_CONSTEVAL_DETECTION) && !BOOST_DECIMAL_ENDIAN_BIG_BYTE
-    if (!BOOST_DECIMAL_DETAIL_INT128_IS_CONSTANT_EVALUATED(x))
-    {
-        std::memcpy(words, &x, sizeof(x));
-    }
-    else
-    #endif
-    {
-
-        words[0] = static_cast<std::uint32_t>(x[0] & UINT32_MAX);
-        words[1] = static_cast<std::uint32_t>(x[0] >> 32U);
-        words[2] = static_cast<std::uint32_t>(x[1] & UINT32_MAX);
-        words[3] = static_cast<std::uint32_t>(x[1] >> 32U);
-        words[4] = static_cast<std::uint32_t>(x[2] & UINT32_MAX);
-        words[5] = static_cast<std::uint32_t>(x[2] >> 32U);
-        words[6] = static_cast<std::uint32_t>(x[3] & UINT32_MAX);
-        words[7] = static_cast<std::uint32_t>(x[3] >> 32U);
-    }
-}
-
-// Word splitters for the narrower right hand side types accepted by default_mul
-BOOST_DECIMAL_CUDA_CONSTEXPR void to_words(const int128::uint128_t& x, std::uint32_t (&words)[4]) noexcept
-{
-    #if !defined(BOOST_DECIMAL_NO_CONSTEVAL_DETECTION) && !BOOST_DECIMAL_ENDIAN_BIG_BYTE
-    if (!BOOST_DECIMAL_DETAIL_INT128_IS_CONSTANT_EVALUATED(x))
-    {
-        std::memcpy(words, &x, sizeof(x));
-    }
-    else
-    #endif
-    {
-        words[0] = static_cast<std::uint32_t>(x.low & UINT32_MAX);
-        words[1] = static_cast<std::uint32_t>(x.low >> 32U);
-        words[2] = static_cast<std::uint32_t>(x.high & UINT32_MAX);
-        words[3] = static_cast<std::uint32_t>(x.high >> 32U);
-    }
-}
-
-BOOST_DECIMAL_CUDA_CONSTEXPR void to_words(const std::uint64_t x, std::uint32_t (&words)[2]) noexcept
-{
-    words[0] = static_cast<std::uint32_t>(x & UINT32_MAX);
-    words[1] = static_cast<std::uint32_t>(x >> 32U);
-}
-
-BOOST_DECIMAL_CUDA_CONSTEXPR void to_words(const std::uint32_t x, std::uint32_t (&words)[1]) noexcept
-{
-    words[0] = x;
-}
-
-template <typename UnsignedInteger>
-BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR u256 default_mul(const u256& lhs, const UnsignedInteger& rhs) noexcept
-{
-    constexpr std::size_t rhs_words_needed {sizeof(UnsignedInteger) / sizeof(std::uint32_t)};
-
-    std::uint32_t lhs_words[8] {};
-    std::uint32_t rhs_words[rhs_words_needed] {};
-
-    to_words(lhs, lhs_words);
-    to_words(rhs, rhs_words);
-
-    return knuth_mulitply(lhs_words, rhs_words);
-}
-
 } // namespace impl
 
+// Low 256 bits of a schoolbook product of 64-bit limbs
 BOOST_DECIMAL_CUDA_CONSTEXPR u256 operator*(const u256& lhs, const u256& rhs) noexcept
 {
-    return impl::default_mul(lhs, rhs);
-}
-
-template <typename UnsignedInteger>
-BOOST_DECIMAL_CUDA_CONSTEXPR u256 operator*(const u256& lhs, const UnsignedInteger rhs) noexcept
-{
-    return impl::default_mul(lhs, rhs);
-}
-
-template <typename UnsignedInteger>
-BOOST_DECIMAL_CUDA_CONSTEXPR u256 operator*(const UnsignedInteger lhs, const u256& rhs) noexcept
-{
-    return impl::default_mul(rhs, lhs);
-}
-
-// a * b with int128::detail::umul: GCC keeps it in registers, but moves a class product through memory
-BOOST_DECIMAL_CUDA_CONSTEXPR int128::uint128_t umul128(const std::uint64_t a, const std::uint64_t b) noexcept
-{
-    std::uint64_t hi {};
-    const std::uint64_t lo {int128::detail::umul(a, b, hi)};
-    return {hi, lo};
+    std::uint64_t r[4] {};
+    for (int i {0}; i < 4; ++i)
+    {
+        std::uint64_t carry {0U};
+        for (int j {0}; j < 4 - i; ++j)
+        {
+            const int128::uint128_t t {umul128(lhs.bytes[i], rhs.bytes[j]) + int128::uint128_t{r[i + j]} + int128::uint128_t{carry}};
+            r[i + j] = t.low;
+            carry = t.high;
+        }
+    }
+    return u256{r[3], r[2], r[1], r[0]};
 }
 
 // Returns the high 128 bits of a uint128 * uint128 -> u256 product
@@ -864,48 +778,27 @@ BOOST_DECIMAL_CUDA_CONSTEXPR int128::uint128_t umul256_hi(const int128::uint128_
 
 BOOST_DECIMAL_CUDA_CONSTEXPR u256 umul256(const int128::uint128_t& a, const int128::uint128_t& b) noexcept
 {
-    u256 result{};
+    const int128::uint128_t ll {umul128(a.low, b.low)};
+    const int128::uint128_t lh {umul128(a.low, b.high)};
+    const int128::uint128_t hl {umul128(a.high, b.low)};
+    // As in umul256_hi, sums of two uint128_t need no carry compares
+    const int128::uint128_t mid {int128::uint128_t{ll.high} + int128::uint128_t{lh.low} + int128::uint128_t{hl.low}};
+    const int128::uint128_t top {umul128(a.high, b.high) + int128::uint128_t{lh.high} + int128::uint128_t{hl.high} + int128::uint128_t{mid.high}};
 
-    const int128::uint128_t a_low {a.low};
-    const int128::uint128_t a_high {a.high};
-    const auto b_low {b.low};
-    const auto b_high {b.high};
-
-    const auto p0 = a_low * b_low;
-    const auto p1 = a_low * b_high;
-    const auto p2 = a_high * b_low;
-    const auto p3 = a_high * b_high;
-
-    const auto p1_plus_p2 = p1 + p2;
-    const std::uint64_t carry_p1p2 = (p1_plus_p2 < p1) ? UINT64_C(1) : UINT64_C(0);
-
-    const auto middle = p1_plus_p2 + p0.high;
-    const std::uint64_t carry_mid = (middle < p1_plus_p2) ? UINT64_C(1) : UINT64_C(0);
-
-    result.bytes[0] = p0.low;
-    result.bytes[1] = middle.low;
-
-    auto high_sum = p3 + int128::uint128_t{0, middle.high};
-    high_sum += int128::uint128_t{carry_p1p2 + carry_mid, 0};
-
-    result.bytes[2] = high_sum.low;
-    result.bytes[3] = high_sum.high;
-
-    return result;
+    return u256{top.high, top.low, mid.low, ll.low};
 }
 
 // Returns the high 256 bits of a u256 * u256 -> u512 product
 BOOST_DECIMAL_CUDA_CONSTEXPR u256 umul512_hi(const u256& a, const u256& b) noexcept
 {
-    // Schoolbook product of 64-bit limbs. It is faster than four umul256 products,
-    // because umul256 adds branches and carry compares.
+    // Schoolbook product of 64-bit limbs, which is faster than four umul256 products
     std::uint64_t r[8] {};
     for (int i {0}; i < 4; ++i)
     {
         std::uint64_t carry {0U};
         for (int j {0}; j < 4; ++j)
         {
-            const int128::uint128_t t {int128::uint128_t{a.bytes[i]} * b.bytes[j] + r[i + j] + carry};
+            const int128::uint128_t t {umul128(a.bytes[i], b.bytes[j]) + int128::uint128_t{r[i + j]} + int128::uint128_t{carry}};
             r[i + j] = t.low;
             carry = t.high;
         }
@@ -1066,8 +959,10 @@ BOOST_DECIMAL_CUDA_CONSTEXPR std::size_t div_to_words(const u256& x, std::uint32
         words[7] = static_cast<std::uint32_t>(x[3] >> 32U);
     }
 
+    // A zero dividend has no words. The callers then return a zero quotient and the dividend
+    // as the remainder.
     std::size_t word_count {8};
-    while (words[word_count - 1U] == 0U)
+    while (word_count > 0U && words[word_count - 1U] == 0U)
     {
         --word_count;
     }
@@ -1217,13 +1112,10 @@ BOOST_DECIMAL_FORCE_INLINE std::uint64_t mg32_div_3by2(const int128::uint128_t u
     remainder -= int128::uint128_t{t_high, t_low};
     remainder -= d;
 
-    std::uint64_t quotient {q_high + 1U};
-
-    if (remainder.high >= q_low)
-    {
-        --quotient;
-        remainder += d;
-    }
+    // This correction is random, thus it has no branch
+    const std::uint64_t too_big {UINT64_C(0) - static_cast<std::uint64_t>(remainder.high >= q_low)};
+    std::uint64_t quotient {q_high + 1U + too_big};
+    remainder += int128::uint128_t{d.high & too_big, d.low & too_big};
 
     // Second correction is rare
     if (BOOST_DECIMAL_UNLIKELY(remainder >= d))

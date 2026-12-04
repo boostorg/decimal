@@ -27,7 +27,6 @@
 #include <boost/decimal/detail/promotion.hpp>
 #include <boost/decimal/detail/check_non_finite.hpp>
 #include <boost/decimal/detail/quantize_impl.hpp>
-#include <boost/decimal/detail/shrink_significand.hpp>
 #include <boost/decimal/detail/cmath/isfinite.hpp>
 #include <boost/decimal/detail/cmath/fpclassify.hpp>
 #include <boost/decimal/detail/cmath/abs.hpp>
@@ -315,6 +314,16 @@ public:
 
     friend constexpr auto direct_init_d64(decimal_fast64_t::significand_type significand, decimal_fast64_t::exponent_type exponent, bool sign) noexcept -> decimal_fast64_t;
 
+    // The form of detail::select_operand for GCC
+    friend constexpr auto select_parts(const bool use_lhs, const decimal_fast64_t& lhs, const decimal_fast64_t& rhs) noexcept -> decimal_fast64_t
+    {
+        decimal_fast64_t r {};
+        r.significand_ = detail::select_bits(use_lhs, lhs.significand_, rhs.significand_);
+        r.exponent_ = detail::select_bits(use_lhs, lhs.exponent_, rhs.exponent_);
+        r.sign_ = detail::select_bits(use_lhs, static_cast<unsigned>(lhs.sign_), static_cast<unsigned>(rhs.sign_)) != 0U;
+        return r;
+    }
+
     #if !defined(BOOST_DECIMAL_DISABLE_CLIB)
 
     explicit constexpr decimal_fast64_t(const char* str);
@@ -494,6 +503,7 @@ public:
     constexpr auto operator-=(decimal_fast64_t rhs) noexcept -> decimal_fast64_t&;
     constexpr auto operator*=(decimal_fast64_t rhs) noexcept -> decimal_fast64_t&;
     constexpr auto operator/=(decimal_fast64_t rhs) noexcept -> decimal_fast64_t&;
+    constexpr auto operator%=(decimal_fast64_t rhs) noexcept -> decimal_fast64_t&;
 
     // Mixed type compound operators
     template <typename Integer>
@@ -511,6 +521,22 @@ public:
     template <typename Integer>
     constexpr auto operator/=(Integer rhs) noexcept
         BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast64_t&);
+
+    template <typename Decimal>
+    constexpr auto operator+=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&);
+
+    template <typename Decimal>
+    constexpr auto operator-=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&);
+
+    template <typename Decimal>
+    constexpr auto operator*=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&);
+
+    template <typename Decimal>
+    constexpr auto operator/=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&);
 
     // Increment and decrement
     constexpr auto operator++() noexcept -> decimal_fast64_t&;
@@ -616,7 +642,7 @@ template <BOOST_DECIMAL_SIGNED_INTEGRAL T1, BOOST_DECIMAL_INTEGRAL T2>
 #else
 template <typename T1, typename T2, std::enable_if_t<!detail::is_unsigned_v<T1> && detail::is_integral_v<T2>, bool>>
 #endif
-constexpr decimal_fast64_t::decimal_fast64_t(const T1 coeff, const T2 exp) noexcept : decimal_fast64_t(detail::make_positive_unsigned(coeff), exp, coeff < 0) {}
+constexpr decimal_fast64_t::decimal_fast64_t(const T1 coeff, const T2 exp) noexcept : decimal_fast64_t(detail::magnitude_of(coeff), exp, coeff < 0) {}
 
 constexpr decimal_fast64_t::decimal_fast64_t(const bool value) noexcept : decimal_fast64_t(static_cast<significand_type>(value), 0, false) {}
 
@@ -687,6 +713,13 @@ BOOST_DECIMAL_FORCE_INLINE constexpr auto pack_in_range(SigType coeff, ExpType e
         return direct_init_d64(static_cast<std::uint64_t>(coeff), static_cast<decimal_fast64_t::exponent_type>(biased_exp), sign);
     }
     return decimal_fast64_t{coeff, exp, sign};
+}
+
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast64_t>::value, decimal_fast64_t>
+{
+    return direct_init_d64(static_cast<std::uint64_t>(coeff), static_cast<decimal_fast64_t::exponent_type>(static_cast<int>(exp) + bias_v<decimal_fast64_t>), sign);
 }
 
 template <bool>
@@ -1164,11 +1197,8 @@ constexpr auto operator+(const decimal_fast64_t lhs, const decimal_fast64_t rhs)
     }
     #endif
 
-    // Dominant-operand short-circuit: when exp_diff exceeds max_shift in
-    // add_impl (= digits10(uint128) - precision - 1 = 21 for d64) the slow path
-    // returns one operand unchanged anyway. Skip the whole add_impl call. Fast
-    // types maintain canonical significands so the threshold has no
-    // worst-case-expansion buffer (unlike the IEEE 36 threshold).
+    // Dominant-operand short-circuit: over 21 exponents apart, the default mode
+    // rounds the result to the larger operand.
     // Exponents 0 to 3 apart go to aligned_add_kernel in the default mode only:
     // a second kernel call for the other modes made the default mode slower.
     {
@@ -1192,12 +1222,17 @@ constexpr auto operator+(const decimal_fast64_t lhs, const decimal_fast64_t rhs)
                 {
                     if (exp_diff > 21)
                     {
-                        return lhs_exp > rhs_exp ? lhs : rhs;
+                        return detail::select_operand(lhs_exp > rhs_exp, lhs, rhs);
                     }
                     return detail::aligned_add_kernel<decimal_fast64_t, std::uint64_t>(
                         lhs_sig, rhs_sig, lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
                         lhs.isneg(), rhs.isneg());
                 }
+            }
+            // Normalized operands need no expansion, thus only the band kernel remains
+            else if (detail::takes_band_kernel<decimal_fast64_t>(lhs_sig, rhs_sig, lhs_exp > rhs_exp ? lhs_exp : rhs_exp))
+            {
+                return detail::band_add_selected<decimal_fast64_t>(lhs_sig, lhs_exp, lhs.isneg(), rhs_sig, rhs_exp, rhs.isneg(), static_cast<unsigned>(exp_diff));
             }
         }
     }
@@ -1222,7 +1257,7 @@ constexpr auto operator+(const decimal_fast64_t lhs, const Integer rhs) noexcept
     auto sig_rhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
 
     exp_type exp_rhs {0};
-    detail::normalize<decimal64_t>(sig_rhs, exp_rhs);
+    detail::normalize<decimal64_t>(sig_rhs, exp_rhs, rhs < 0);
     const auto final_sig_rhs {static_cast<decimal_fast64_t::significand_type>(sig_rhs)};
 
     return detail::add_impl<decimal_fast64_t>(
@@ -1278,12 +1313,17 @@ constexpr auto operator-(const decimal_fast64_t lhs, const decimal_fast64_t rhs)
                 {
                     if (exp_diff > 21)
                     {
-                        return lhs_exp > rhs_exp ? lhs : -rhs;
+                        return detail::select_operand(lhs_exp > rhs_exp, lhs, -rhs);
                     }
                     return detail::aligned_add_kernel<decimal_fast64_t, std::uint64_t>(
                         lhs_sig, rhs_sig, lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
                         lhs.isneg(), !rhs.isneg());
                 }
+            }
+            // Normalized operands need no expansion, thus only the band kernel remains
+            else if (detail::takes_band_kernel<decimal_fast64_t>(lhs_sig, rhs_sig, lhs_exp > rhs_exp ? lhs_exp : rhs_exp))
+            {
+                return detail::band_add_selected<decimal_fast64_t>(lhs_sig, lhs_exp, lhs.isneg(), rhs_sig, rhs_exp, !rhs.isneg(), static_cast<unsigned>(exp_diff));
             }
         }
     }
@@ -1308,7 +1348,7 @@ constexpr auto operator-(const decimal_fast64_t lhs, const Integer rhs) noexcept
     auto sig_rhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
 
     exp_type exp_rhs {0};
-    detail::normalize<decimal64_t>(sig_rhs, exp_rhs);
+    detail::normalize<decimal64_t>(sig_rhs, exp_rhs, rhs < 0);
     const auto final_sig_rhs {static_cast<decimal_fast64_t::significand_type>(sig_rhs)};
 
     return detail::add_impl<decimal_fast64_t>(
@@ -1339,7 +1379,7 @@ constexpr auto operator-(const Integer lhs, const decimal_fast64_t rhs) noexcept
     auto sig_lhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(lhs))};
 
     exp_type exp_lhs {0};
-    detail::normalize<decimal64_t>(sig_lhs, exp_lhs);
+    detail::normalize<decimal64_t>(sig_lhs, exp_lhs, lhs < 0);
     const auto final_sig_lhs {static_cast<decimal_fast64_t::significand_type>(sig_lhs)};
 
     return detail::add_impl<decimal_fast64_t>(
@@ -1385,34 +1425,24 @@ template <typename Integer>
 constexpr auto operator*(const decimal_fast64_t lhs, const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast64_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal64_t, Integer>;
-    using exp_type = decimal_fast64_t::biased_exponent_type;
-
     #ifndef BOOST_DECIMAL_FAST_MATH
-    if (not_finite(lhs))
+    if (!isfinite(lhs))
     {
-        if (isinf(lhs) && (signbit(lhs) != (rhs < 0)))
-        {
-            return signbit(lhs) ? lhs : -lhs;
-        }
-        else if (isinf(lhs) && (signbit(lhs) == (rhs < 0)))
-        {
-            return signbit(lhs) ? -lhs : lhs;
-        }
-
-        return detail::check_non_finite(lhs);
+        return lhs * decimal_fast64_t{rhs};
     }
     #endif
 
-    auto rhs_sig {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
-    exp_type rhs_exp {0};
-    detail::normalize<decimal64_t>(rhs_sig, rhs_exp);
-    auto final_rhs_sig {static_cast<decimal_fast64_t::significand_type>(rhs_sig)};
-
-    return detail::d64_mul_impl<decimal_fast64_t>(
-            lhs.significand_, lhs.biased_exponent(), lhs.sign_,
-            final_rhs_sig, rhs_exp, (rhs < 0)
-            );
+    // A nonzero integer of at most p digits is exact, so it is normalized here
+    using sig_type = decimal_fast64_t::significand_type;
+    const auto mag {detail::magnitude_of(rhs)};
+    if (mag != 0U && mag <= detail::max_significand_v<decimal_fast64_t>)
+    {
+        const auto shift {detail::precision_v<decimal_fast64_t> - detail::num_digits(static_cast<sig_type>(mag))};
+        const auto sig {static_cast<sig_type>(mag) * detail::pow10(static_cast<sig_type>(shift))};
+        const detail::decimal_fast64_t_components rhs_c {sig, -shift, rhs < 0};
+        return detail::d64_mul_impl<decimal_fast64_t>(lhs.to_components(), rhs_c);
+    }
+    return detail::d64_mul_impl<decimal_fast64_t>(lhs, decimal_fast64_t{rhs});
 }
 
 template <typename Integer>
@@ -1526,81 +1556,56 @@ template <typename Integer>
 constexpr auto operator/(const decimal_fast64_t lhs, const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast64_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal_fast64_t, Integer>;
-    using exp_type = detail::decimal_fast64_t_components::biased_exponent_type;
-
-    const bool sign {lhs.isneg() != (rhs < 0)};
-
     #ifndef BOOST_DECIMAL_FAST_MATH
-    // Check pre-conditions
-    constexpr decimal_fast64_t zero {0, 0};
-    constexpr decimal_fast64_t inf {direct_init_d64(detail::d64_fast_inf, 0, false)};
-
-    const auto lhs_fp {fpclassify(lhs)};
-
-    switch (lhs_fp)
+    // The integer is finite. A zero decimal wraps to the top of the range, and an
+    // infinity or a NaN is above it, so both take the full operator
+    if (BOOST_DECIMAL_UNLIKELY(lhs.significand_ - 1U >= detail::max_significand_v<decimal_fast64_t>))
     {
-        case FP_NAN:
-            return issignaling(lhs) ? nan_conversion(lhs) : lhs;;
-        case FP_INFINITE:
-            return sign ? -lhs : lhs;
-        case FP_ZERO:
-            return sign ? -zero : zero;
-        default:
-            static_cast<void>(lhs);
-    }
-
-    if (rhs == 0)
-    {
-        return sign ? -inf : inf;
+        return lhs / decimal_fast64_t{rhs};
     }
     #endif
 
-    const detail::decimal_fast64_t_components lhs_components {lhs.full_significand(), lhs.biased_exponent(), lhs.isneg()};
-
-    auto rhs_sig {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
-    exp_type rhs_exp {};
-    detail::decimal_fast64_t_components rhs_components {detail::shrink_significand<decimal_fast64_t::significand_type>(rhs_sig, rhs_exp), rhs_exp, rhs < 0};
-
-    return detail::d64_generic_div_impl<decimal_fast64_t>(lhs_components, rhs_components, sign);
+    // A nonzero integer of at most p digits is exact, and the division scales it
+    const auto mag {detail::magnitude_of(rhs)};
+    const bool sign {lhs.isneg() != (rhs < 0)};
+    if (mag != 0U && mag <= detail::max_significand_v<decimal_fast64_t>)
+    {
+        const detail::decimal_fast64_t_components rhs_c {static_cast<decimal_fast64_t::significand_type>(mag), 0, rhs < 0};
+        return detail::d64_generic_div_impl<decimal_fast64_t>(lhs.to_components(), rhs_c, sign);
+    }
+    if (mag != 0U)
+    {
+        return detail::d64_generic_div_impl<decimal_fast64_t>(lhs.to_components(), decimal_fast64_t{rhs}.to_components(), sign);
+    }
+    return lhs / decimal_fast64_t{rhs};
 }
 
 template <typename Integer>
 constexpr auto operator/(const Integer lhs, const decimal_fast64_t rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast64_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal_fast64_t, Integer>;
-    using exp_type = detail::decimal_fast64_t_components::biased_exponent_type;
-
-    const bool sign {(lhs < 0) != rhs.isneg()};
-
     #ifndef BOOST_DECIMAL_FAST_MATH
-    // Check pre-conditions
-    constexpr decimal_fast64_t zero {0, 0};
-    constexpr decimal_fast64_t inf {direct_init_d64(detail::d64_fast_inf, 0, false)};
-
-    const auto rhs_fp {fpclassify(rhs)};
-
-    switch (rhs_fp)
+    // The integer is finite. A zero decimal wraps to the top of the range, and an
+    // infinity or a NaN is above it, so both take the full operator
+    if (BOOST_DECIMAL_UNLIKELY(rhs.significand_ - 1U >= detail::max_significand_v<decimal_fast64_t>))
     {
-        case FP_NAN:
-            return issignaling(rhs) ? nan_conversion(rhs) : rhs;
-        case FP_INFINITE:
-            return sign ? -zero : zero;
-        case FP_ZERO:
-            return sign ? -inf : inf;
-        default:
-            static_cast<void>(lhs);
+        return decimal_fast64_t{lhs} / rhs;
     }
     #endif
 
-    const detail::decimal_fast64_t_components rhs_components {rhs.full_significand(), rhs.biased_exponent(), rhs.isneg()};
-
-    auto lhs_sig {static_cast<promoted_significand_type>(detail::make_positive_unsigned(lhs))};
-    exp_type lhs_exp {};
-    const detail::decimal_fast64_t_components lhs_components {detail::shrink_significand<decimal_fast64_t::significand_type>(lhs_sig, lhs_exp), lhs_exp, lhs < 0};
-
-    return detail::d64_generic_div_impl<decimal_fast64_t>(lhs_components, rhs_components, sign);
+    // A nonzero integer of at most p digits is exact, and the division scales it
+    const auto mag {detail::magnitude_of(lhs)};
+    const bool sign {(lhs < 0) != rhs.isneg()};
+    if (mag != 0U && mag <= detail::max_significand_v<decimal_fast64_t>)
+    {
+        const detail::decimal_fast64_t_components lhs_c {static_cast<decimal_fast64_t::significand_type>(mag), 0, lhs < 0};
+        return detail::d64_generic_div_impl<decimal_fast64_t>(lhs_c, rhs.to_components(), sign);
+    }
+    if (mag != 0U)
+    {
+        return detail::d64_generic_div_impl<decimal_fast64_t>(decimal_fast64_t{lhs}.to_components(), rhs.to_components(), sign);
+    }
+    return decimal_fast64_t{lhs} / rhs;
 }
 
 constexpr auto operator%(const decimal_fast64_t lhs, const decimal_fast64_t rhs) noexcept -> decimal_fast64_t
@@ -1693,6 +1698,44 @@ constexpr auto decimal_fast64_t::operator/=(const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast64_t&)
 {
     *this = *this / rhs;
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast64_t::operator+=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&)
+{
+    *this = static_cast<decimal_fast64_t>(*this + rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast64_t::operator-=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&)
+{
+    *this = static_cast<decimal_fast64_t>(*this - rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast64_t::operator*=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&)
+{
+    *this = static_cast<decimal_fast64_t>(*this * rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast64_t::operator/=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast64_t&)
+{
+    *this = static_cast<decimal_fast64_t>(*this / rhs);
+    return *this;
+}
+
+constexpr auto decimal_fast64_t::operator%=(const decimal_fast64_t rhs) noexcept -> decimal_fast64_t&
+{
+    *this = *this % rhs;
     return *this;
 }
 
