@@ -115,7 +115,7 @@ constexpr auto log_fixed(const T x, const log_base base) noexcept -> T
     {
         // A first try in one word fewer
         constexpr int first {words == 3 ? 2 : 1};
-        const bool far {log_first_try_far(sig, e, p, base)};
+        const bool first_try_applies {log_first_try_far(sig, e, p, base)};
 
         // The error of the first try, in units of its last bit, and c units that center it below 2^bits:
         //   two words, each base: below 2^6, c = 0, bits = 6
@@ -125,7 +125,7 @@ constexpr auto log_fixed(const T x, const log_base base) noexcept -> T
         const std::uint64_t c {words == 3 ? 0U : base == log_base::e ? 4U : base == log_base::ten ? 3U : 6U};
         const unsigned bits {words == 3 ? 6U : base == log_base::ten ? 2U : 3U};
         T r {};
-        if (far && !raw && fx_wide_try_round(log_center(log_wide_of<first>(sig, e, base), c), false, r, bits))
+        if (first_try_applies && !raw && fx_wide_try_round(log_center(log_wide_of<first>(sig, e, base), c), false, r, bits))
         {
             return r;
         }

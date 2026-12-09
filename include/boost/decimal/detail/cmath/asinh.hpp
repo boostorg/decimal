@@ -120,13 +120,13 @@ constexpr auto asinh_fixed(const T x) noexcept -> T
         // A first try in one word fewer: two words for |x| >= 0.2 or 1/64 <= |x| < 0.1, and one word for |x| >= 0.11
         constexpr int first {words == 3 ? 2 : 1};
         const bool near_zero {words == 3 && e + p < 0 && !decimal_tiny(sig, e, 64U)};
-        const bool far {near_zero || decimal_at_least(sig, e, p, words == 3 ? 20U : 11U, 0)};
+        const bool first_try_applies {near_zero || decimal_at_least(sig, e, p, words == 3 ? 20U : 11U, 0)};
 
         // Two words have an error below 2^8 units of the last bit, 2^5 for |x| < 0.1. One word has an error in
         // (-10.8, 0.6) units of 2^-62 below 1 and in (-16, 4.4) from 1 on, which is below 2^4 units.
         const unsigned bits {near_zero ? 5U : words == 3 ? 8U : 4U};
         T r {};
-        if (far && fx_wide_try_round(asinh_ln<first>(sig, e, p), neg, r, bits))
+        if (first_try_applies && fx_wide_try_round(asinh_ln<first>(sig, e, p), neg, r, bits))
         {
             return r;
         }

@@ -64,7 +64,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_general_impl(const char* first, con
             using resultant_sig_type = typename TargetDecimalType::significand_type;
 
             resultant_sig_type payload_value {};
-            if (significand < std::numeric_limits<resultant_sig_type>::max())
+            if (significand < (std::numeric_limits<resultant_sig_type>::max)())
             {
                 payload_value = static_cast<resultant_sig_type>(significand);
             }

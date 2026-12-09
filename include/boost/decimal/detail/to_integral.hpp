@@ -48,7 +48,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto to_integral(Decimal val) noexcept
         {
             errno = EINVAL;
         }
-        return static_cast<TargetType>(std::numeric_limits<TargetType>::max());
+        return static_cast<TargetType>((std::numeric_limits<TargetType>::max)());
     }
 
     // Anything in [0, 1) should be flushed to 0
@@ -66,7 +66,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto to_integral(Decimal val) noexcept
             errno = ERANGE;
         }
 
-        return static_cast<TargetType>(std::numeric_limits<TargetType>::max());
+        return static_cast<TargetType>((std::numeric_limits<TargetType>::max)());
     }
 
     auto result {static_cast<Conversion_Type>(val.full_significand())};
@@ -77,7 +77,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto to_integral(Decimal val) noexcept
     {
         if (expval > std::numeric_limits<Conversion_Type>::digits10 + 1)
         {
-            return std::numeric_limits<TargetType>::max();
+            return (std::numeric_limits<TargetType>::max)();
         }
 
         result *= detail::pow10<Conversion_Type>(static_cast<Conversion_Type>(expval));
@@ -117,7 +117,7 @@ constexpr auto to_integral_128(Decimal val) noexcept
             errno = EINVAL;
         }
 
-        return static_cast<TargetType>(std::numeric_limits<TargetType>::max());
+        return static_cast<TargetType>((std::numeric_limits<TargetType>::max)());
     }
 
     // Anything in [0, 1) should be flushed to 0
@@ -135,7 +135,7 @@ constexpr auto to_integral_128(Decimal val) noexcept
             errno = ERANGE;
         }
 
-        return static_cast<TargetType>(std::numeric_limits<TargetType>::max());
+        return static_cast<TargetType>((std::numeric_limits<TargetType>::max)());
     }
 
     auto sig {val.full_significand()};
@@ -146,7 +146,7 @@ constexpr auto to_integral_128(Decimal val) noexcept
     {
         if (expval > std::numeric_limits<int128::uint128_t>::digits)
         {
-            return std::numeric_limits<TargetType>::max();
+            return (std::numeric_limits<TargetType>::max)();
         }
 
         sig *= detail::pow10<int128::uint128_t>(expval);

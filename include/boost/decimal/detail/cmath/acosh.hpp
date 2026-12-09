@@ -78,13 +78,13 @@ constexpr auto acosh_fixed(const T x) noexcept -> T
     {
         // A first try in one word fewer: two words for x >= 2, and one word for x >= 1.1
         constexpr int first {words == 3 ? 2 : 1};
-        const bool far {decimal_at_least(sig, e, p, words == 3 ? 20U : 11U, 1)};
+        const bool first_try_applies {decimal_at_least(sig, e, p, words == 3 ? 20U : 11U, 1)};
 
         // Two words have an error below 2^8 units of the last bit. One word has an error in (-21, 8.9) units of
         // 2^-62, which is below 2^5 units.
         const unsigned bits {words == 3 ? 8U : 5U};
         T r {};
-        if (far && !raw && fx_wide_try_round(log_root_sum<first, true>(sig, p, n10), false, r, bits))
+        if (first_try_applies && !raw && fx_wide_try_round(log_root_sum<first, true>(sig, p, n10), false, r, bits))
         {
             return r;
         }

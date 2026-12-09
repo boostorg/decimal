@@ -124,7 +124,7 @@ constexpr auto round_integral_int_impl(const T num, const rounding_mode round) n
     if (!isfinite(num))
     {
         // Implementation defined what to return here
-        return std::numeric_limits<Int>::min();
+        return (std::numeric_limits<Int>::min)();
     }
     #endif
 
