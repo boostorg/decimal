@@ -52,7 +52,7 @@ constexpr auto lgamma_impl(const T x) noexcept
     #else
     if (fpc == FP_ZERO)
     {
-        result = std::numeric_limits<T>::max();
+        result = (std::numeric_limits<T>::max)();
     }
     #endif
     else if ((is_pure_int) && (nx < 0))

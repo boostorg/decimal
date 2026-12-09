@@ -130,13 +130,13 @@ constexpr auto log1p_fixed(const T x) noexcept -> T
     {
         // A first try in one word fewer for |x| >= 1/64 in two words, and for x >= 0.11 or x <= -0.1 in one word
         constexpr int first {words == 3 ? 2 : 1};
-        const bool far {words == 3 ? !decimal_tiny(sig, e, 64U) : decimal_at_least(sig, e, p, neg ? 10U : 11U, 0)};
+        const bool first_try_applies {words == 3 ? !decimal_tiny(sig, e, 64U) : decimal_at_least(sig, e, p, neg ? 10U : 11U, 0)};
 
         // Two words have an error below 2^6 units of the last bit, 2^5 for |x| < 0.1. One word has an error in
         // [-9.1, 1.1] units of 2^-62: c units center it, and it is then below 2^3 units.
         const std::uint64_t c {words == 3 ? 0U : 4U};
         const unsigned bits {words == 3 ? (e + p < 0 ? 5U : 6U) : 3U};
-        if (far && fx_wide_try_round(log_center(log1p_wide<first>(sig, e, neg, p), c), false, r, bits))
+        if (first_try_applies && fx_wide_try_round(log_center(log1p_wide<first>(sig, e, neg, p), c), false, r, bits))
         {
             return r;
         }

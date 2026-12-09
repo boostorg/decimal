@@ -713,7 +713,7 @@ public:
     static constexpr auto signaling_NaN() -> boost::decimal::decimal_fast32_t { return boost::decimal::direct_init(boost::decimal::detail::d32_fast_snan, UINT8_C((0))); }
 
     // With denorm absent returns the same value as min
-    static constexpr auto denorm_min   () -> boost::decimal::decimal_fast32_t { return min(); }
+    static constexpr auto denorm_min   () -> boost::decimal::decimal_fast32_t { return (min)(); }
 };
 
 #if !defined(__cpp_inline_variables) || __cpp_inline_variables < 201606L

@@ -74,8 +74,8 @@ BOOST_DECIMAL_FORCE_INLINE constexpr auto sinh_cosh_parts(const std::uint64_t wh
     const int gap {2 * y.exp10 + 1};
     if (gap < 19 * words)
     {
-        const auto small {fx_mul_shr(fx_recip(big.m), 5U, 2U)};
-        const auto low {fx_mul(fx_shr(small, big.a), fx_from_decimal<words>(1U, gap))};
+        const auto scaled_recip {fx_mul_shr(fx_recip(big.m), 5U, 2U)};
+        const auto low {fx_mul(fx_shr(scaled_recip, big.a), fx_from_decimal<words>(1U, gap))};
         d = is_cosh ? fx_add(d, low) : fx_sub(d, low);
     }
     return {d, y.exp10};
@@ -99,10 +99,10 @@ constexpr auto sinh_cosh_word_digits(const std::uint64_t sig, const int k, const
     fx<1> co[Narrow ? 1 : 3] {};
     exp_head<1U, 2U>(ce);
     exp_head<2U, 2U>(co);
-    const fx<1> small {{z.w[0] >> 8U}};
-    const auto u {fx_mul(small, small)};
+    const fx<1> z_over_256 {{z.w[0] >> 8U}};
+    const auto u {fx_mul(z_over_256, z_over_256)};
     const auto even {fx_horner(u, ce)};
-    const auto odd {fx_mul(small, fx_horner(u, co))};
+    const auto odd {fx_mul(z_over_256, fx_horner(u, co))};
 
     // M = 1 + m / 2^64 in [1, 2), and 2 / M = 1 + inv / 2^64 in (1, 2]
     const auto coarse {exp_word_coarse(i, j)};

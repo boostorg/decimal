@@ -313,7 +313,7 @@ void put_decimal(std::basic_ostream<charT, traits>& os, const DecimalType& d)
 
     // A negative precision means 6, as for printf. hexfloat, inf and NaN do not use the precision,
     // so it is 0 for them and their short text needs no large buffer
-    constexpr std::streamsize max_precision {std::numeric_limits<int>::max() / 2};
+    constexpr std::streamsize max_precision {(std::numeric_limits<int>::max)() / 2};
     const auto stream_precision {os.precision() < 0 ? 6 : os.precision() < max_precision ? os.precision() : max_precision};
     const auto local_precision {fmt == chars_format::hex || !isfinite(d) ? 0 : static_cast<int>(stream_precision)};
 

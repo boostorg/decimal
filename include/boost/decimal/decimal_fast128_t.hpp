@@ -776,7 +776,7 @@ public:
     static constexpr auto infinity     () -> boost::decimal::decimal_fast128_t { return boost::decimal::direct_init_d128(boost::decimal::detail::d128_fast_inf, 0, false); }
     static constexpr auto quiet_NaN    () -> boost::decimal::decimal_fast128_t { return boost::decimal::direct_init_d128(boost::decimal::detail::d128_fast_qnan, 0, false); }
     static constexpr auto signaling_NaN() -> boost::decimal::decimal_fast128_t { return boost::decimal::direct_init_d128(boost::decimal::detail::d128_fast_snan, 0, false); }
-    static constexpr auto denorm_min   () -> boost::decimal::decimal_fast128_t { return min(); }
+    static constexpr auto denorm_min   () -> boost::decimal::decimal_fast128_t { return (min)(); }
 };
 
 #if !defined(__cpp_inline_variables) || __cpp_inline_variables < 201606L
