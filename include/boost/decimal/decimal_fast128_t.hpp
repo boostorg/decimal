@@ -308,6 +308,12 @@ public:
 
     friend constexpr auto direct_init_d128(significand_type significand, exponent_type exponent, bool sign) noexcept -> decimal_fast128_t;
 
+    // The form of detail::select_operand for GCC: a copy is faster than parts in 32 bytes
+    friend constexpr auto select_parts(const bool use_lhs, const decimal_fast128_t& lhs, const decimal_fast128_t& rhs) noexcept -> decimal_fast128_t
+    {
+        return *(use_lhs ? &lhs : &rhs);
+    }
+
     #if !defined(BOOST_DECIMAL_DISABLE_CLIB)
 
     constexpr decimal_fast128_t(const char* str);
@@ -471,6 +477,24 @@ public:
     template <typename Integer>
     constexpr auto operator/=(Integer rhs) noexcept
         BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator+=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator-=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator*=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    template <typename Decimal>
+    constexpr auto operator/=(Decimal rhs) noexcept
+        BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&);
+
+    constexpr auto operator%=(const decimal_fast128_t& rhs) noexcept -> decimal_fast128_t&;
 
     // Conversions
     explicit constexpr operator bool() const noexcept;
@@ -687,6 +711,26 @@ BOOST_DECIMAL_FORCE_INLINE constexpr auto pack_in_range(SigType coeff, ExpType e
         return direct_init_d128(static_cast<int128::uint128_t>(coeff), static_cast<decimal_fast128_t::exponent_type>(biased_exp), sign);
     }
     return decimal_fast128_t{coeff, exp, sign};
+}
+
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast128_t>::value, decimal_fast128_t>
+{
+    return direct_init_d128(static_cast<int128::uint128_t>(coeff), static_cast<decimal_fast128_t::exponent_type>(static_cast<int>(exp) + bias_v<decimal_fast128_t>), sign);
+}
+
+// An integer of 64 bits or less has at most 20 digits, so it needs no rounding
+template <typename Integer, typename ExpType, std::enable_if_t<sizeof(Integer) <= sizeof(std::uint64_t), bool> = true>
+constexpr auto normalize_integer(int128::uint128_t& sig, ExpType& exp, Integer) noexcept -> void
+{
+    expand_significand<decimal_fast128_t>(sig, exp);
+}
+
+template <typename Integer, typename ExpType, std::enable_if_t<(sizeof(Integer) > sizeof(std::uint64_t)), bool> = true>
+constexpr auto normalize_integer(int128::uint128_t& sig, ExpType& exp, const Integer val) noexcept -> void
+{
+    normalize<decimal_fast128_t>(sig, exp, val < 0);
 }
 
 template <bool>
@@ -1074,11 +1118,8 @@ constexpr auto operator+(const decimal_fast128_t& lhs, const decimal_fast128_t& 
     }
     #endif
 
-    // Dominant-operand short-circuit: for d128 d128_add_impl_new uses u256
-    // promoted type with max_shift = digits10(u256) - precision - 1
-    // = 77 - 34 - 1 = 42. Above that the slow path returns one operand
-    // unchanged anyway. Fast types maintain canonical significands so no
-    // expansion buffer is needed.
+    // Dominant-operand short-circuit: over 42 exponents apart, the default mode
+    // rounds the result to the larger operand.
     // Exponents 0 to 3 apart go to aligned_add_kernel in the default mode only:
     // a second kernel call for the other modes made the default mode slower.
     {
@@ -1102,7 +1143,7 @@ constexpr auto operator+(const decimal_fast128_t& lhs, const decimal_fast128_t& 
                 {
                     if (exp_diff > 42)
                     {
-                        return lhs_exp > rhs_exp ? lhs : rhs;
+                        return detail::select_operand(lhs_exp > rhs_exp, lhs, rhs);
                     }
                     return detail::aligned_add_kernel<decimal_fast128_t, int128::uint128_t>(
                         lhs_sig, rhs_sig, lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
@@ -1131,7 +1172,7 @@ constexpr auto operator+(const decimal_fast128_t& lhs, const Integer rhs) noexce
 
     auto sig_rhs {static_cast<sig_type>(detail::make_positive_unsigned(rhs))};
     exp_type exp_rhs {0};
-    detail::normalize<decimal_fast128_t>(sig_rhs, exp_rhs);
+    detail::normalize_integer(sig_rhs, exp_rhs, rhs);
     const detail::decimal_fast128_t_components rhs_components {sig_rhs, exp_rhs, rhs < 0};
 
     return detail::d128_add_impl_new<decimal_fast128_t>(lhs.to_components(), rhs_components);
@@ -1184,7 +1225,7 @@ constexpr auto operator-(const decimal_fast128_t& lhs, const decimal_fast128_t& 
                 {
                     if (exp_diff > 42)
                     {
-                        return lhs_exp > rhs_exp ? lhs : -rhs;
+                        return detail::select_operand(lhs_exp > rhs_exp, lhs, -rhs);
                     }
                     return detail::aligned_add_kernel<decimal_fast128_t, int128::uint128_t>(
                         lhs_sig, rhs_sig, lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
@@ -1213,7 +1254,7 @@ constexpr auto operator-(const decimal_fast128_t& lhs, const Integer rhs) noexce
 
     auto sig_rhs {static_cast<sig_type>(detail::make_positive_unsigned(rhs))};
     exp_type exp_rhs {0};
-    detail::normalize<decimal_fast128_t>(sig_rhs, exp_rhs);
+    detail::normalize_integer(sig_rhs, exp_rhs, rhs);
     const detail::decimal_fast128_t_components rhs_components {sig_rhs, exp_rhs, !(rhs < 0)};
 
     return detail::d128_add_impl_new<decimal_fast128_t>(lhs.to_components(), rhs_components);
@@ -1281,7 +1322,11 @@ constexpr auto operator*(const decimal_fast128_t& lhs, const Integer rhs) noexce
     #ifndef BOOST_DECIMAL_FAST_MATH
     if (not_finite(lhs))
     {
-        if (isinf(lhs) && (signbit(lhs) != (rhs < 0)))
+        if (isinf(lhs) && rhs == 0)
+        {
+            return direct_init_d128(detail::d128_fast_qnan, 0, false);
+        }
+        else if (isinf(lhs) && (signbit(lhs) != (rhs < 0)))
         {
             return signbit(lhs) ? lhs : -lhs;
         }
@@ -1294,9 +1339,13 @@ constexpr auto operator*(const decimal_fast128_t& lhs, const Integer rhs) noexce
     }
     #endif
 
-    auto rhs_sig {static_cast<int128::uint128_t>(detail::make_positive_unsigned(rhs))};
+    auto rhs_sig {static_cast<int128::uint128_t>(detail::magnitude_of(rhs))};
     exp_type rhs_exp {0};
-    detail::normalize<decimal_fast128_t>(rhs_sig, rhs_exp);
+    // A zero keeps exponent 0, as after a conversion to decimal_fast128_t
+    if (rhs_sig != 0U)
+    {
+        detail::normalize_integer(rhs_sig, rhs_exp, rhs);
+    }
 
     return detail::d128_mul_impl<decimal_fast128_t>(
             lhs.significand_, lhs.biased_exponent(), lhs.sign_,
@@ -1428,9 +1477,9 @@ constexpr auto operator/(const decimal_fast128_t& lhs, const Integer rhs) noexce
         case FP_NAN:
             return issignaling(lhs) ? nan_conversion(lhs) : lhs;;
         case FP_INFINITE:
-            return sign ? -lhs : lhs;
+            return sign ? -inf : inf;
         case FP_ZERO:
-            return sign ? -zero : zero;
+            return rhs == 0 ? std::numeric_limits<decimal_fast128_t>::quiet_NaN() : sign ? -zero : zero;
         default:
             static_cast<void>(lhs);
     }
@@ -1443,8 +1492,10 @@ constexpr auto operator/(const decimal_fast128_t& lhs, const Integer rhs) noexce
 
     const detail::decimal_fast128_t_components lhs_components {lhs.significand_, lhs.biased_exponent(), lhs.isneg()};
 
-    const auto rhs_sig {detail::make_positive_unsigned(rhs)};
-    const detail::decimal_fast128_t_components rhs_components {rhs_sig, 0, rhs < 0};
+    auto rhs_sig {static_cast<int128::uint128_t>(detail::magnitude_of(rhs))};
+    decimal_fast128_t::biased_exponent_type rhs_exp {0};
+    detail::normalize_integer(rhs_sig, rhs_exp, rhs);
+    const detail::decimal_fast128_t_components rhs_components {rhs_sig, rhs_exp, rhs < 0};
 
     return detail::d128_generic_div_impl<decimal_fast128_t>(lhs_components, rhs_components, sign);
 }
@@ -1469,13 +1520,25 @@ constexpr auto operator/(const Integer lhs, const decimal_fast128_t& rhs) noexce
         case FP_INFINITE:
             return sign ? -zero : zero;
         case FP_ZERO:
-            return sign ? -inf : inf;
+            return lhs == 0 ? std::numeric_limits<decimal_fast128_t>::quiet_NaN() : sign ? -inf : inf;
         default:
             static_cast<void>(lhs);
     }
+
+    if (lhs == 0)
+    {
+        return sign ? -zero : zero;
+    }
     #endif
 
-    const detail::decimal_fast128_t_components lhs_components {detail::make_positive_unsigned(lhs), 0, lhs < 0};
+    auto lhs_sig {static_cast<int128::uint128_t>(detail::magnitude_of(lhs))};
+    decimal_fast128_t::biased_exponent_type lhs_exp {0};
+    // Only an integer of more than p digits needs rounding, and a zero keeps exponent 0
+    if (lhs_sig > detail::max_significand_v<decimal_fast128_t>)
+    {
+        detail::normalize<decimal_fast128_t>(lhs_sig, lhs_exp, lhs < 0);
+    }
+    const detail::decimal_fast128_t_components lhs_components {lhs_sig, lhs_exp, lhs < 0};
     const detail::decimal_fast128_t_components rhs_components {rhs.significand_, rhs.biased_exponent(), rhs.isneg()};
 
     return detail::d128_generic_div_impl<decimal_fast128_t>(lhs_components, rhs_components, sign);
@@ -1571,6 +1634,44 @@ constexpr auto decimal_fast128_t::operator/=(const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal_fast128_t&)
 {
     *this = *this / rhs;
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator+=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this + rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator-=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this - rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator*=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this * rhs);
+    return *this;
+}
+
+template <typename Decimal>
+constexpr auto decimal_fast128_t::operator/=(const Decimal rhs) noexcept
+    BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal_fast128_t&)
+{
+    *this = static_cast<decimal_fast128_t>(*this / rhs);
+    return *this;
+}
+
+constexpr auto decimal_fast128_t::operator%=(const decimal_fast128_t& rhs) noexcept -> decimal_fast128_t&
+{
+    *this = *this % rhs;
     return *this;
 }
 

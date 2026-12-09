@@ -264,6 +264,12 @@ private:
     template <typename Decimal>
     friend constexpr Decimal detail::check_non_finite(Decimal x) noexcept;
 
+    template <typename T, typename SigType>
+    friend BOOST_DECIMAL_CUDA_CONSTEXPR auto detail::far_operand(T larger, SigType sig) noexcept -> T;
+
+    friend BOOST_DECIMAL_CUDA_CONSTEXPR auto d32_add_core(decimal32_t lhs, decimal32_t rhs, std::uint32_t lhs_sig, std::int32_t lhs_exp, bool lhs_sign,
+                                                          std::uint32_t rhs_sig, std::int32_t rhs_exp, bool rhs_sign) noexcept -> decimal32_t;
+
 public:
     // 3.2.2.1 construct/copy/destroy:
     constexpr decimal32_t() noexcept = default;
@@ -789,7 +795,7 @@ template <BOOST_DECIMAL_SIGNED_INTEGRAL T1, BOOST_DECIMAL_INTEGRAL T2>
 #else
 template <typename T1, typename T2, std::enable_if_t<!detail::is_unsigned_v<T1> && detail::is_integral_v<T2>, bool>>
 #endif
-BOOST_DECIMAL_CUDA_CONSTEXPR decimal32_t::decimal32_t(const T1 coeff, const T2 exp) noexcept : decimal32_t(detail::make_positive_unsigned(coeff), exp, coeff < 0) {}
+BOOST_DECIMAL_CUDA_CONSTEXPR decimal32_t::decimal32_t(const T1 coeff, const T2 exp) noexcept : decimal32_t(detail::magnitude_of(coeff), exp, coeff < 0) {}
 
 #if defined(__GNUC__) && __GNUC__ >= 6
 #  pragma GCC diagnostic pop
@@ -1039,6 +1045,62 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator-(decimal32_t rhs) noexcept-> decimal3
     return rhs;
 }
 
+// The sum of finite operands. The parts must be those of lhs and rhs, and a difference passes
+// the negated right operand in both forms. Nonzero operands 0 to 3 exponents apart go to
+// aligned_add_kernel, and in the default mode operands over 17 apart give the larger one.
+// zero_operand_sum has the zero rules, and add_impl does the rest.
+BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto d32_add_core(const decimal32_t lhs, const decimal32_t rhs,
+                                                                         const std::uint32_t lhs_sig, const std::int32_t lhs_exp, const bool lhs_sign,
+                                                                         const std::uint32_t rhs_sig, const std::int32_t rhs_exp, const bool rhs_sign) noexcept -> decimal32_t
+{
+    if (BOOST_DECIMAL_LIKELY(lhs_sig != 0U && rhs_sig != 0U))
+    {
+        const auto exp_gap {lhs_exp - rhs_exp};
+        const auto exp_diff {exp_gap < 0 ? -exp_gap : exp_gap};
+        if (exp_diff > 17 || exp_diff <= 3)
+        {
+            if (BOOST_DECIMAL_LIKELY(detail::current_rounding_mode() == rounding_mode::fe_dec_to_nearest))
+            {
+                if (exp_diff > 17)
+                {
+                    const bool use_lhs {lhs_exp > rhs_exp};
+                    return detail::far_operand(from_bits(detail::select_bits(use_lhs, lhs.bits_, rhs.bits_)), detail::select_bits(use_lhs, lhs_sig, rhs_sig));
+                }
+                return detail::aligned_add_kernel<decimal32_t, std::uint64_t>(
+                    static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
+                    lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff), lhs_sign, rhs_sign);
+            }
+            // The other modes use the same kernel out of line
+            if (exp_diff <= 3)
+            {
+                return detail::aligned_add_in_mode<decimal32_t, std::uint64_t>(
+                    static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
+                    lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff), lhs_sign, rhs_sign);
+            }
+        }
+        // The operand with the larger exponent keeps p digits after the shift. Full operands
+        // stop at the first test, and a table entry of one stops any gap of 7 or more.
+        else if ((exp_gap > 0 ? lhs_sig : rhs_sig) < UINT32_C(1000) &&
+                 (exp_gap > 0 ? lhs_sig : rhs_sig) < detail::pow10(static_cast<std::uint32_t>(exp_diff < 7 ? 7 - exp_diff : 0)))
+        {
+            return detail::aligned_add_in_mode<decimal32_t, std::uint64_t>(
+                static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
+                lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff), lhs_sign, rhs_sign);
+        }
+    }
+    else
+    {
+        return detail::zero_operand_sum<decimal32_t>(lhs_sig, lhs_exp, lhs_sign, rhs_sig, rhs_exp, rhs_sign);
+    }
+
+    detail::decimal32_t_components lhs_components {lhs_sig, lhs_exp, lhs_sign};
+    detail::decimal32_t_components rhs_components {rhs_sig, rhs_exp, rhs_sign};
+    detail::expand_significand<decimal32_t>(lhs_components.sig, lhs_components.exp);
+    detail::expand_significand<decimal32_t>(rhs_components.sig, rhs_components.exp);
+
+    return detail::add_impl<decimal32_t>(lhs_components, rhs_components);
+}
+
 // We use kahan summation here where applicable
 // https://en.wikipedia.org/wiki/Kahan_summation_algorithm
 // NOLINTNEXTLINE: If addition is actually subtraction than change operator and vice versa
@@ -1057,89 +1119,24 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator+(const decimal32_t lhs, const decimal
     }
     #endif
 
-    // Two fast paths (see decimal64_t.hpp:operator+ for full explanation).
-    // Both gated on non-zero operands so zero short-circuit logic is preserved
-    // by falling through to add_impl.
-    {
-        const auto lhs_sig {lhs.full_significand()};
-        const auto rhs_sig {rhs.full_significand()};
-        if (BOOST_DECIMAL_LIKELY(lhs_sig != 0U && rhs_sig != 0U))
-        {
-            const auto lhs_exp {lhs.biased_exponent()};
-            const auto rhs_exp {rhs.biased_exponent()};
-            const auto exp_diff {lhs_exp > rhs_exp ? lhs_exp - rhs_exp : rhs_exp - lhs_exp};
-            if (exp_diff > 17 || exp_diff <= 3)
-            {
-                auto round {_boost_decimal_global_rounding_mode};
-                #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
-                if (!BOOST_DECIMAL_IS_CONSTANT_EVALUATED(lhs))
-                {
-                    round = _boost_decimal_global_runtime_rounding_mode;
-                }
-                #endif
-                if (BOOST_DECIMAL_LIKELY(round == rounding_mode::fe_dec_to_nearest))
-                {
-                    if (exp_diff > 17)
-                    {
-                        return lhs_exp > rhs_exp ? lhs : rhs;
-                    }
-                    return detail::aligned_add_kernel<decimal32_t, std::uint64_t>(
-                        static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
-                        lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
-                        lhs.isneg(), rhs.isneg());
-                }
-                // The other modes use the same kernel out of line
-                if (exp_diff <= 3)
-                {
-                    return detail::aligned_add_in_mode<decimal32_t, std::uint64_t>(
-                        static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
-                        lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
-                        lhs.isneg(), rhs.isneg());
-                }
-            }
-        }
-    }
-
-    auto lhs_components {lhs.to_components()};
-    detail::expand_significand<decimal32_t>(lhs_components.sig, lhs_components.exp);
-    auto rhs_components {rhs.to_components()};
-    detail::expand_significand<decimal32_t>(rhs_components.sig, rhs_components.exp);
-
-    return detail::add_impl<decimal32_t>(lhs_components, rhs_components);
+    return d32_add_core(lhs, rhs, lhs.full_significand(), lhs.biased_exponent(), lhs.isneg(),
+                        rhs.full_significand(), rhs.biased_exponent(), rhs.isneg());
 }
 
 template <typename Integer>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto operator+(const decimal32_t lhs, const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal32_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal32_t, Integer>;
-    using exp_type = decimal32_t::biased_exponent_type;
-
-    #ifndef BOOST_DECIMAL_FAST_MATH
-    if (!isfinite(lhs))
+    // The integer converts to decimal32_t first, as in C. One of at most p digits is exact.
+    const auto mag {detail::magnitude_of(rhs)};
+    if (mag > detail::d32_max_significand_value || !isfinite(lhs))
     {
-        return detail::check_non_finite(lhs);
+        return lhs + decimal32_t{rhs};
     }
-    #endif
 
-    // Make the significand type wide enough that it won't overflow during normalization
-    auto sig_rhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
-
-    const auto components {lhs.to_components()};
-    auto sig_lhs {components.sig};
-    auto exp_lhs {components.exp};
-    detail::expand_significand<decimal32_t>(sig_lhs, exp_lhs);
-
-    exp_type exp_rhs {0};
-    detail::normalize(sig_rhs, exp_rhs);
-
-    // Now that the rhs has been normalized, it is guaranteed to fit into the decimal32_t significand type
-    const auto final_sig_rhs {static_cast<typename detail::decimal32_t_components::significand_type>(detail::make_positive_unsigned(sig_rhs))};
-
-    return detail::add_impl<decimal32_t>(
-        detail::decimal32_t_components{sig_lhs, exp_lhs, components.sign},
-        detail::decimal32_t_components{final_sig_rhs, exp_rhs, (rhs < 0)}
-    );
+    const bool sign {rhs < 0};
+    return d32_add_core(lhs, detail::direct_pack_d32(mag, 0, sign), lhs.full_significand(), lhs.biased_exponent(), lhs.isneg(),
+                        static_cast<std::uint32_t>(mag), 0, sign);
 }
 
 template <typename Integer>
@@ -1181,7 +1178,7 @@ template <typename Decimal>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto decimal32_t::operator+=(const Decimal rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal32_t&)
 {
-    *this = *this + rhs;
+    *this = static_cast<decimal32_t>(*this + rhs);
     return *this;
 }
 
@@ -1205,124 +1202,40 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator-(const decimal32_t lhs, const decimal
     }
     #endif
 
-    // Two fast paths; see operator+ above. Both gated on non-zero operands so
-    // zero short-circuit logic is preserved by falling through. For operator-,
-    // rhs sign is flipped before kernel dispatch.
-    {
-        const auto lhs_sig {lhs.full_significand()};
-        const auto rhs_sig {rhs.full_significand()};
-        if (BOOST_DECIMAL_LIKELY(lhs_sig != 0U && rhs_sig != 0U))
-        {
-            const auto lhs_exp {lhs.biased_exponent()};
-            const auto rhs_exp {rhs.biased_exponent()};
-            const auto exp_diff {lhs_exp > rhs_exp ? lhs_exp - rhs_exp : rhs_exp - lhs_exp};
-            if (exp_diff > 17 || exp_diff <= 3)
-            {
-                auto round {_boost_decimal_global_rounding_mode};
-                #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
-                if (!BOOST_DECIMAL_IS_CONSTANT_EVALUATED(lhs))
-                {
-                    round = _boost_decimal_global_runtime_rounding_mode;
-                }
-                #endif
-                if (BOOST_DECIMAL_LIKELY(round == rounding_mode::fe_dec_to_nearest))
-                {
-                    if (exp_diff > 17)
-                    {
-                        return lhs_exp > rhs_exp ? lhs : -rhs;
-                    }
-                    return detail::aligned_add_kernel<decimal32_t, std::uint64_t>(
-                        static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
-                        lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
-                        lhs.isneg(), !rhs.isneg());
-                }
-                // The other modes use the same kernel out of line
-                if (exp_diff <= 3)
-                {
-                    return detail::aligned_add_in_mode<decimal32_t, std::uint64_t>(
-                        static_cast<std::uint64_t>(lhs_sig), static_cast<std::uint64_t>(rhs_sig),
-                        lhs_exp, rhs_exp, static_cast<unsigned>(exp_diff),
-                        lhs.isneg(), !rhs.isneg());
-                }
-            }
-        }
-    }
-
-    auto lhs_components {lhs.to_components()};
-    detail::expand_significand<decimal32_t>(lhs_components.sig, lhs_components.exp);
-    auto rhs_components {rhs.to_components()};
-    detail::expand_significand<decimal32_t>(rhs_components.sig, rhs_components.exp);
-
-    // a - b = a + (-b)
-    rhs_components.sign = !rhs_components.sign;
-    return detail::add_impl<decimal32_t>(lhs_components, rhs_components);
+    return d32_add_core(lhs, -rhs, lhs.full_significand(), lhs.biased_exponent(), lhs.isneg(),
+                        rhs.full_significand(), rhs.biased_exponent(), !rhs.isneg());
 }
 
 template <typename Integer>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto operator-(const decimal32_t lhs, const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal32_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal32_t, Integer>;
-    using exp_type = decimal32_t::biased_exponent_type;
-
-    #ifndef BOOST_DECIMAL_FAST_MATH
-    if (!isfinite(lhs))
+    // The integer converts to decimal32_t first, as in C. One of at most p digits is exact.
+    const auto mag {detail::magnitude_of(rhs)};
+    if (mag > detail::d32_max_significand_value || !isfinite(lhs))
     {
-        return detail::check_non_finite(lhs);
+        return lhs - decimal32_t{rhs};
     }
-    #endif
 
-    auto sig_rhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
-
-    const auto components {lhs.to_components()};
-    auto sig_lhs {components.sig};
-    auto exp_lhs {components.exp};
-    detail::expand_significand<decimal32_t>(sig_lhs, exp_lhs);
-
-    exp_type exp_rhs {0};
-    detail::normalize(sig_rhs, exp_rhs);
-    auto final_sig_rhs {static_cast<decimal32_t::significand_type>(sig_rhs)};
-
-    return detail::add_impl<decimal32_t>(
-        detail::decimal32_t_components{sig_lhs, exp_lhs, components.sign},
-        detail::decimal32_t_components{final_sig_rhs, exp_rhs, !(rhs < 0)}
-    );
+    const bool sign {!(rhs < 0)};
+    return d32_add_core(lhs, detail::direct_pack_d32(mag, 0, sign), lhs.full_significand(), lhs.biased_exponent(), lhs.isneg(),
+                        static_cast<std::uint32_t>(mag), 0, sign);
 }
 
 template <typename Integer>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto operator-(const Integer lhs, const decimal32_t rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal32_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal32_t, Integer>;
-    using exp_type = decimal32_t::biased_exponent_type;
-
-    #ifndef BOOST_DECIMAL_FAST_MATH
-    if (!isfinite(rhs))
+    // The integer converts to decimal32_t first, as in C. One of at most p digits is exact.
+    const auto mag {detail::magnitude_of(lhs)};
+    if (mag > detail::d32_max_significand_value || !isfinite(rhs))
     {
-        if (isinf(rhs))
-        {
-            return -rhs;
-        }
-
-        return detail::check_non_finite(rhs);
+        return decimal32_t{lhs} - rhs;
     }
-    #endif
-    
-    auto sig_lhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(lhs))};
 
-    exp_type exp_lhs {0};
-    detail::normalize(sig_lhs, exp_lhs);
-    const auto final_sig_lhs {static_cast<decimal32_t::significand_type>(sig_lhs)};
-
-    const auto components {rhs.to_components()};
-    auto sig_rhs {components.sig};
-    auto exp_rhs {components.exp};
-    detail::expand_significand<decimal32_t>(sig_rhs, exp_rhs);
-
-    return detail::add_impl<decimal32_t>(
-        detail::decimal32_t_components{final_sig_lhs, exp_lhs, (lhs < 0)},
-        detail::decimal32_t_components{sig_rhs, exp_rhs, !components.sign}
-    );
+    const bool sign {lhs < 0};
+    return d32_add_core(detail::direct_pack_d32(mag, 0, sign), -rhs, static_cast<std::uint32_t>(mag), 0, sign,
+                        rhs.full_significand(), rhs.biased_exponent(), !rhs.isneg());
 }
 
 BOOST_DECIMAL_CUDA_CONSTEXPR auto decimal32_t::operator--() noexcept -> decimal32_t&
@@ -1349,7 +1262,7 @@ template <typename Decimal>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto decimal32_t::operator-=(const Decimal rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal32_t&)
 {
-    *this = *this - rhs;
+    *this = static_cast<decimal32_t>(*this - rhs);
     return *this;
 }
 
@@ -1830,36 +1743,14 @@ template <typename Integer>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto operator*(const decimal32_t lhs, const Integer rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_integral_v, Integer, decimal32_t)
 {
-    using promoted_significand_type = detail::promote_significand_t<decimal32_t, Integer>;
-    using exp_type = decimal32_t::biased_exponent_type;
-
-    #ifndef BOOST_DECIMAL_FAST_MATH
-    if (!isfinite(lhs))
+    // The integer converts to decimal32_t first, as in C. One of at most p digits is exact.
+    const auto mag {detail::magnitude_of(rhs)};
+    if (mag <= detail::d32_max_significand_value && isfinite(lhs))
     {
-        if (isinf(lhs) && (signbit(lhs) != (rhs < 0)))
-        {
-            return signbit(lhs) ? lhs : -lhs;
-        }
-        else if (isinf(lhs) && (signbit(lhs) == (rhs < 0)))
-        {
-            return signbit(lhs) ? -lhs : lhs;
-        }
-
-        return detail::check_non_finite(lhs);
+        const detail::decimal32_t_components rhs_c {static_cast<detail::decimal32_t_components::significand_type>(mag), 0, rhs < 0};
+        return detail::mul_impl<decimal32_t>(lhs.to_components(), rhs_c);
     }
-    #endif
-
-    auto sig_lhs {lhs.full_significand()};
-    auto exp_lhs {lhs.biased_exponent()};
-    detail::expand_significand<decimal32_t>(sig_lhs, exp_lhs);
-
-    auto sig_rhs {static_cast<promoted_significand_type>(detail::make_positive_unsigned(rhs))};
-    exp_type exp_rhs {0};
-    detail::normalize(sig_rhs, exp_rhs);
-    const auto final_sig_rhs {static_cast<decimal32_t::significand_type>(sig_rhs)};
-
-    return detail::mul_impl<decimal32_t>(sig_lhs, exp_lhs, lhs.isneg(),
-                                       final_sig_rhs, exp_rhs, (rhs < 0));
+    return lhs * decimal32_t{rhs};
 }
 
 template <typename Integer>
@@ -1887,7 +1778,7 @@ template <typename Decimal>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto decimal32_t::operator*=(const Decimal rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal32_t&)
 {
-    *this = *this * rhs;
+    *this = static_cast<decimal32_t>(*this * rhs);
     return *this;
 }
 
@@ -1895,17 +1786,19 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto div_impl(const decimal32_t lhs, const decimal3
 {
     #ifndef BOOST_DECIMAL_FAST_MATH
     // Check pre-conditions
-    constexpr decimal32_t zero {0, 0};
+    // A finite value divided by an infinity is a zero with the smallest exponent
+    constexpr decimal32_t zero {0, detail::etiny_v<decimal32_t>};
     constexpr decimal32_t nan {from_bits(detail::d32_nan_mask)};
     constexpr decimal32_t inf {from_bits(detail::d32_inf_mask)};
 
     const bool sign {lhs.isneg() != rhs.isneg()};
 
-    const auto lhs_fp {fpclassify(lhs)};
-    const auto rhs_fp {fpclassify(rhs)};
-
-    if (lhs_fp != FP_NORMAL || rhs_fp != FP_NORMAL)
+    // A subnormal operand takes the same path as a normal one
+    if (!isfinite(lhs) || !isfinite(rhs) || lhs.full_significand() == 0U || rhs.full_significand() == 0U)
     {
+        const auto lhs_fp {fpclassify(lhs)};
+        const auto rhs_fp {fpclassify(rhs)};
+
         if (lhs_fp == FP_NAN || rhs_fp == FP_NAN)
         {
             // Operations on an SNAN return a QNAN with the same payload
@@ -1955,12 +1848,10 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto div_impl(const decimal32_t lhs, const decimal3
                 if (rhs_fp == FP_ZERO)
                 {
                     q = nan;
+                    return;
                 }
-                else
-                {
-                    q = sign ? -zero : zero;
-                }
-                return;
+                // A zero divided by a finite value keeps the difference of the exponents
+                break;
             default:
                 static_cast<void>(lhs);
         }
@@ -1979,11 +1870,8 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto div_impl(const decimal32_t lhs, const decimal3
     }
     #endif
 
-    auto lhs_components {lhs.to_components()};
-    detail::expand_significand<decimal32_t>(lhs_components.sig, lhs_components.exp);
-
-    auto rhs_components {rhs.to_components()};
-    detail::expand_significand<decimal32_t>(rhs_components.sig, rhs_components.exp);
+    const auto lhs_components {lhs.to_components()};
+    const auto rhs_components {rhs.to_components()};
 
     #ifdef BOOST_DECIMAL_DEBUG
     std::cerr << "sig lhs: " << sig_lhs
@@ -2013,7 +1901,6 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator/(const decimal32_t lhs, Integer rhs) 
 
     #ifndef BOOST_DECIMAL_FAST_MATH
     // Check pre-conditions
-    constexpr decimal32_t zero {0, 0};
     constexpr decimal32_t inf {boost::decimal::from_bits(boost::decimal::detail::d32_inf_mask)};
 
     const bool sign {lhs.isneg() != (rhs < 0)};
@@ -2025,9 +1912,13 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator/(const decimal32_t lhs, Integer rhs) 
         case FP_NAN:
             return issignaling(lhs) ? nan_conversion(lhs) : lhs;
         case FP_INFINITE:
-            return sign ? -lhs : lhs;
+            return sign ? -inf : inf;
         case FP_ZERO:
-            return sign ? -zero : zero;
+            if (rhs == 0)
+            {
+                return std::numeric_limits<decimal32_t>::quiet_NaN();
+            }
+            break;
         default:
             static_cast<void>(lhs);
     }
@@ -2038,14 +1929,15 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator/(const decimal32_t lhs, Integer rhs) 
     }
     #endif
 
-    auto sig_lhs {lhs.full_significand()};
-    auto exp_lhs {lhs.biased_exponent()};
-    detail::expand_significand<decimal32_t>(sig_lhs, exp_lhs);
-    detail::decimal32_t_components lhs_components {sig_lhs, exp_lhs, lhs.isneg()};
+    const auto lhs_components {lhs.to_components()};
 
+    // Only an integer of more than p digits needs rounding
     exp_type exp_rhs {};
     auto unsigned_rhs {static_cast<integer_type>(detail::make_positive_unsigned(rhs))};
-    detail::normalize(unsigned_rhs, exp_rhs);
+    if (unsigned_rhs > detail::d32_max_significand_value)
+    {
+        detail::normalize(unsigned_rhs, exp_rhs, rhs < 0);
+    }
     detail::decimal32_t_components rhs_components {static_cast<sig_type>(unsigned_rhs), exp_rhs, rhs < 0};
 
     return detail::generic_div_impl<decimal32_t>(lhs_components, rhs_components);
@@ -2061,7 +1953,8 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator/(Integer lhs, const decimal32_t rhs) 
 
     #ifndef BOOST_DECIMAL_FAST_MATH
     // Check pre-conditions
-    constexpr decimal32_t zero {0, 0};
+    // A finite value divided by an infinity is a zero with the smallest exponent
+    constexpr decimal32_t zero {0, detail::etiny_v<decimal32_t>};
     constexpr decimal32_t inf {boost::decimal::from_bits(boost::decimal::detail::d32_inf_mask)};
 
     const bool sign {(lhs < 0) != rhs.isneg()};
@@ -2075,23 +1968,22 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto operator/(Integer lhs, const decimal32_t rhs) 
         case FP_INFINITE:
             return sign ? -zero : zero;
         case FP_ZERO:
-            return sign ? -inf : inf;
+            return lhs == 0 ? std::numeric_limits<decimal32_t>::quiet_NaN() : sign ? -inf : inf;
         default:
             static_cast<void>(lhs);
     }
     #endif
 
-    auto sig_rhs {rhs.full_significand()};
-    auto exp_rhs {rhs.biased_exponent()};
-    detail::expand_significand<decimal32_t>(sig_rhs, exp_rhs);
-
+    // Only an integer of more than p digits needs rounding
     exp_type lhs_exp {};
     auto unsigned_lhs {static_cast<integer_type>(detail::make_positive_unsigned(lhs))};
-    detail::normalize(unsigned_lhs, lhs_exp);
+    if (unsigned_lhs > detail::d32_max_significand_value)
+    {
+        detail::normalize(unsigned_lhs, lhs_exp, lhs < 0);
+    }
     detail::decimal32_t_components lhs_components {static_cast<sig_type>(unsigned_lhs), lhs_exp, lhs < 0};
-    detail::decimal32_t_components rhs_components {sig_rhs, exp_rhs, rhs.isneg()};
 
-    return detail::generic_div_impl<decimal32_t>(lhs_components, rhs_components);
+    return detail::generic_div_impl<decimal32_t>(lhs_components, rhs.to_components());
 }
 
 BOOST_DECIMAL_CUDA_CONSTEXPR auto decimal32_t::operator/=(const decimal32_t rhs) noexcept -> decimal32_t&
@@ -2112,7 +2004,7 @@ template <typename Decimal>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto decimal32_t::operator/=(const Decimal rhs) noexcept
     BOOST_DECIMAL_REQUIRES_RETURN(detail::is_decimal_floating_point_v, Decimal, decimal32_t&)
 {
-    *this = *this / rhs;
+    *this = static_cast<decimal32_t>(*this / rhs);
     return *this;
 }
 

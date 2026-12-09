@@ -10,9 +10,10 @@
 #include <boost/decimal/detail/fenv_rounding.hpp>
 #include <boost/decimal/detail/components.hpp>
 #include <boost/decimal/detail/power_tables.hpp>
+#include <boost/decimal/detail/normalize.hpp>
 #include <boost/decimal/detail/promotion.hpp>
-#include <boost/decimal/detail/is_power_of_10.hpp>
 #include <boost/decimal/detail/i256.hpp>
+#include <boost/decimal/detail/select_bits.hpp>
 #include "int128.hpp"
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
@@ -82,7 +83,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto pack_in_range(SigType coeff, ExpType exp, bool
     -> std::enable_if_t<std::is_same<ReturnType, decimal32_t>::value, decimal32_t>;
 
 template <typename ReturnType, typename SigType, typename ExpType>
-BOOST_DECIMAL_CUDA_CONSTEXPR auto pack_in_range(SigType coeff, ExpType exp, bool sign) noexcept
+BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto pack_in_range(SigType coeff, ExpType exp, bool sign) noexcept
     -> std::enable_if_t<std::is_same<ReturnType, decimal64_t>::value, decimal64_t>;
 
 template <typename ReturnType, typename SigType, typename ExpType>
@@ -101,19 +102,14 @@ template <typename ReturnType, typename SigType, typename ExpType>
 BOOST_DECIMAL_FORCE_INLINE constexpr auto pack_in_range(SigType coeff, ExpType exp, bool sign) noexcept
     -> std::enable_if_t<std::is_same<ReturnType, decimal_fast128_t>::value, decimal_fast128_t>;
 
-// Fallback for components -- always uses the regular constructor.
-// Defined here because its body doesn't reference any specific IEEE decimal type.
+// A coefficient of p digits with an exponent in range, packed with no test
 template <typename ReturnType, typename SigType, typename ExpType>
-BOOST_DECIMAL_CUDA_CONSTEXPR auto pack_in_range(SigType coeff, ExpType exp, bool sign) noexcept
-    -> std::enable_if_t<!std::is_same<ReturnType, decimal32_t>::value
-                        && !std::is_same<ReturnType, decimal64_t>::value
-                        && !std::is_same<ReturnType, decimal128_t>::value
-                        && !std::is_same<ReturnType, decimal_fast32_t>::value
-                        && !std::is_same<ReturnType, decimal_fast64_t>::value
-                        && !std::is_same<ReturnType, decimal_fast128_t>::value, ReturnType>
-{
-    return ReturnType{coeff, exp, sign};
-}
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast64_t>::value, decimal_fast64_t>;
+
+template <typename ReturnType, typename SigType, typename ExpType>
+constexpr auto pack_normal(SigType coeff, ExpType exp, bool sign) noexcept
+    -> std::enable_if_t<std::is_same<ReturnType, decimal_fast128_t>::value, decimal_fast128_t>;
 
 // Inline shrink + pack for a sum/diff that exceeds max_significand_v. A shift
 // of 3 or less leaves 1 to 4 extra digits, and a chained comparison against the
@@ -167,9 +163,69 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto aligned_shrink_and_pack(
     return pack_in_range<ReturnType>(q, result_exp + static_cast<ExpType>(extra), result_sign);
 }
 
+// Moves a short coefficient toward the exponent of the zero with one multiply
+template <typename ReturnType, typename SigType, typename ExpType>
+BOOST_DECIMAL_NO_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto zero_operand_shift(const SigType sig, const ExpType exp, const ExpType gap, const bool sign) noexcept -> ReturnType
+{
+    const auto room {static_cast<ExpType>(precision_v<ReturnType> - num_digits(sig))};
+    const auto shift {gap < room ? gap : room};
+    return ReturnType{static_cast<SigType>(sig * pow10(static_cast<SigType>(shift))), exp - shift, sign};
+}
+
+// A sum with a zero operand, from the parts before any expansion. The exponent is the smaller
+// one, or the nearest to it that the digits of the other operand allow.
+template <typename ReturnType, typename SigType, typename ExpType>
+BOOST_DECIMAL_NO_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto zero_operand_sum(const SigType lhs_sig, const ExpType lhs_exp, const bool lhs_sign,
+                                                                           const SigType rhs_sig, const ExpType rhs_exp, const bool rhs_sign) noexcept -> ReturnType
+{
+    constexpr SigType min_full {static_cast<SigType>((static_cast<SigType>(max_significand_v<ReturnType>) + SigType{1U}) / SigType{10U})};
+    const bool lhs_zero {lhs_sig == 0U};
+    auto sig {lhs_zero ? rhs_sig : lhs_sig};
+    auto exp {lhs_zero ? rhs_exp : lhs_exp};
+    const auto zero_exp {lhs_zero ? lhs_exp : rhs_exp};
+    if (sig == 0U)
+    {
+        // IEEE 754-2019 6.3: zeros of opposite signs are an exact cancel
+        return ReturnType{sig, exp < zero_exp ? exp : zero_exp, lhs_sign == rhs_sign ? lhs_sign : cancel_sign(lhs_sig)};
+    }
+    const bool sign {lhs_zero ? rhs_sign : lhs_sign};
+    if (exp > zero_exp && sig < min_full)
+    {
+        return zero_operand_shift<ReturnType>(sig, exp, exp - zero_exp, sign);
+    }
+    return ReturnType{sig, exp, sign};
+}
+
+// Nonzero operands over 2p exponents apart give an inexact sum, which has p digits.
+// Nearest rounding gives the larger operand, so a short one gets its zeros.
+template <typename T, typename SigType>
+BOOST_DECIMAL_CUDA_CONSTEXPR auto far_operand(const T larger, SigType sig) noexcept -> T
+{
+    constexpr SigType min_sig {pow10(static_cast<SigType>(precision_v<T> - 1))};
+    if (sig >= min_sig)
+    {
+        return larger;
+    }
+
+    auto exp {larger.biased_exponent()};
+    detail::expand_significand<T>(sig, exp);
+    return pack_in_range<T>(sig, exp, larger.isneg());
+}
+
+// GCC compiles a ternary to a random jump, and elsewhere a value built by parts stalls its load
+template <typename T>
+BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto select_operand(const bool use_lhs, const T& lhs, const T& rhs) noexcept -> T
+{
+    #if defined(__GNUC__) && !defined(__clang__)
+    return select_parts(use_lhs, lhs, rhs);
+    #else
+    return *(use_lhs ? &lhs : &rhs);
+    #endif
+}
+
 // Aligned-add kernel that stays in the narrower integer width (uint64 for d64,
 // uint128 for d128) instead of the kernel's normal promoted width (uint128 or
-// u256). Two precision-p operands shifted by up to `narrow_max_shift` digits
+// u256). Two precision-p operands shifted by up to 3 digits
 // still fit in the narrow type. The kernel also handles the overflow shrink
 // inline via Wang/Schulte injection-style rounding (precomputed half-constants,
 // single divmod, round-half-to-even), avoiding the constructor's
@@ -177,7 +233,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto aligned_shrink_and_pack(
 //
 // Caller must guarantee:
 //   - default rounding mode is fe_dec_to_nearest, or AnyMode is true
-//   - shift in [0, 3] where 0 means same-exponent (no multiply)
+//   - shift in [0, 3], or the shifted operand keeps p digits; 0 means same-exponent
 //   - both operands non-zero (zero short-circuit happens upstream)
 template <typename ReturnType, typename SigType, typename ExpType, bool AnyMode = false>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto aligned_add_kernel(
@@ -286,14 +342,14 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto band_add_kernel(const SigType a, const ExpType
                 r = static_cast<SigType>(dr.remainder);
             }
             const auto half {static_cast<SigType>(pd >> 1U)};
-            cmp = r < half ? -1 : (r == half ? 0 : 1);
+            cmp = static_cast<int>(r > half) - static_cast<int>(r < half);
             exact = r == 0U;
         }
 
         // A difference with a rest takes one less, and the rest is 10^d - r
-        const bool less {sa != sb && !exact};
-        auto s {static_cast<SigType>(sa == sb ? a + q : a - q - static_cast<SigType>(less))};
-        cmp = less ? -cmp : cmp;
+        const bool less {static_cast<bool>(static_cast<unsigned>(sa != sb) & static_cast<unsigned>(!exact))};
+        auto s {select_bits(sa == sb, static_cast<SigType>(a + q), static_cast<SigType>(a - q - static_cast<SigType>(less)))};
+        cmp = select_bits(less, -cmp, cmp);
 
         if (s < ten_p && s >= ten_p_minus_1)
         {
@@ -347,6 +403,28 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto band_add_kernel(const SigType a, const ExpType
     }
 
     return pack_in_range<ReturnType>(q, ea - static_cast<ExpType>(g) + static_cast<ExpType>(k), sa);
+}
+
+// One call with selected arguments, because the larger exponent is random
+template <typename ReturnType, typename SigType, typename ExpType>
+BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto band_add_selected(const SigType lhs_sig, const ExpType lhs_exp, const bool lhs_sign,
+                                                                               const SigType rhs_sig, const ExpType rhs_exp, const bool rhs_sign,
+                                                                               const unsigned shift) noexcept -> ReturnType
+{
+    const bool lhs_larger {lhs_exp > rhs_exp};
+    const auto lhs_neg {static_cast<unsigned>(lhs_sign)};
+    const auto rhs_neg {static_cast<unsigned>(rhs_sign)};
+    return band_add_kernel<ReturnType, SigType>(select_bits(lhs_larger, lhs_sig, rhs_sig), select_bits(lhs_larger, lhs_exp, rhs_exp), select_bits(lhs_larger, lhs_neg, rhs_neg) != 0U,
+                                                      select_bits(lhs_larger, rhs_sig, lhs_sig), select_bits(lhs_larger, rhs_neg, lhs_neg) != 0U, shift);
+}
+
+// Operands that already have all the digits can skip expand_significand and add_impl and go
+// to band_add_kernel, when they are 4 or more exponents apart and the result is normal
+template <typename ReturnType, typename SigType, typename ExpType>
+BOOST_DECIMAL_CUDA_CONSTEXPR auto takes_band_kernel(const SigType lhs_sig, const SigType rhs_sig, const ExpType big_exp) noexcept -> bool
+{
+    constexpr SigType min_full {static_cast<SigType>((static_cast<SigType>(max_significand_v<ReturnType>) + SigType{1U}) / SigType{10U})};
+    return lhs_sig >= min_full && rhs_sig >= min_full && big_exp + precision_v<ReturnType> - 2 >= std::numeric_limits<ReturnType>::min_exponent10;
 }
 
 // Directed modes: a call that the compiler can keep out of line.
@@ -411,19 +489,12 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto add_impl(const T& lhs, const T& rhs) noexcept 
     //   - shift <= 3: aligned_add_kernel (max_sig 16 digits * 10^3 = 19
     //     digits < 2^64).
     //   - shift >= 4: band_add_kernel.
-    //
-    // Guard: only enter when inputs are at the return type's precision
-    // (operator+/- callers); FMA passes wider promoted-precision components and
-    // must use the slow path.
-    BOOST_DECIMAL_IF_CONSTEXPR (detail::precision_v<ReturnType> <= 16
-        && std::is_same<typename T::significand_type, typename ReturnType::significand_type>::value)
+    BOOST_DECIMAL_IF_CONSTEXPR (detail::precision_v<ReturnType> <= 16)
     {
         constexpr unsigned u64_small_diff_limit {3U};
-        constexpr auto u128_max_shift {detail::make_positive_unsigned(
-            std::numeric_limits<promoted_sig_type>::digits10 - detail::precision_v<ReturnType> - 1)};
         const auto exp_diff {lhs_exp - rhs_exp};
         const auto shift_abs {static_cast<unsigned>(exp_diff < 0 ? -exp_diff : exp_diff)};
-        if (shift_abs <= static_cast<unsigned>(u128_max_shift))
+        if (shift_abs <= u64_small_diff_limit)
         {
             bool default_rounding {_boost_decimal_global_rounding_mode == rounding_mode::fe_dec_to_nearest};
             #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
@@ -432,28 +503,22 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto add_impl(const T& lhs, const T& rhs) noexcept 
                 default_rounding = (_boost_decimal_global_runtime_rounding_mode == rounding_mode::fe_dec_to_nearest);
             }
             #endif
-            if (!default_rounding && shift_abs <= u64_small_diff_limit)
-            {
-                // The 32-bit types take this kernel in their operators
-                BOOST_DECIMAL_IF_CONSTEXPR (!std::is_same<promoted_sig_type, std::uint_fast64_t>::value)
-                {
-                    return aligned_add_in_mode<ReturnType, std::uint64_t>(
-                        static_cast<std::uint64_t>(big_lhs),
-                        static_cast<std::uint64_t>(big_rhs),
-                        lhs_exp, rhs_exp, shift_abs,
-                        lhs.isneg(), rhs.isneg());
-                }
-            }
             if (BOOST_DECIMAL_LIKELY(default_rounding))
             {
-                if (shift_abs <= u64_small_diff_limit)
-                {
-                    return aligned_add_kernel<ReturnType, std::uint64_t>(
-                        static_cast<std::uint64_t>(big_lhs),
-                        static_cast<std::uint64_t>(big_rhs),
-                        lhs_exp, rhs_exp, shift_abs,
-                        lhs.isneg(), rhs.isneg());
-                }
+                return aligned_add_kernel<ReturnType, std::uint64_t>(
+                    static_cast<std::uint64_t>(big_lhs),
+                    static_cast<std::uint64_t>(big_rhs),
+                    lhs_exp, rhs_exp, shift_abs,
+                    lhs.isneg(), rhs.isneg());
+            }
+            // The 32-bit types take this kernel in their operators
+            BOOST_DECIMAL_IF_CONSTEXPR (!std::is_same<promoted_sig_type, std::uint_fast64_t>::value)
+            {
+                return aligned_add_in_mode<ReturnType, std::uint64_t>(
+                    static_cast<std::uint64_t>(big_lhs),
+                    static_cast<std::uint64_t>(big_rhs),
+                    lhs_exp, rhs_exp, shift_abs,
+                    lhs.isneg(), rhs.isneg());
             }
         }
 
@@ -462,86 +527,19 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto add_impl(const T& lhs, const T& rhs) noexcept 
         const auto big_exp {exp_diff > 0 ? lhs_exp : rhs_exp};
         if (shift_abs > u64_small_diff_limit && big_exp + detail::precision_v<ReturnType> - 2 >= std::numeric_limits<ReturnType>::min_exponent10)
         {
-            return exp_diff > 0 ?
-                band_add_kernel<ReturnType, std::uint64_t>(static_cast<std::uint64_t>(big_lhs), lhs_exp, lhs.isneg(), static_cast<std::uint64_t>(big_rhs), rhs.isneg(), shift_abs) :
-                band_add_kernel<ReturnType, std::uint64_t>(static_cast<std::uint64_t>(big_rhs), rhs_exp, rhs.isneg(), static_cast<std::uint64_t>(big_lhs), lhs.isneg(), shift_abs);
+            return band_add_selected<ReturnType>(static_cast<std::uint64_t>(big_lhs), lhs_exp, lhs.isneg(),
+                                                 static_cast<std::uint64_t>(big_rhs), rhs_exp, rhs.isneg(), shift_abs);
         }
     }
 
-    // Align to larger exponent
+    // Align to the smaller exponent
     if (lhs_exp != rhs_exp)
     {
-        // Size the shift from the operand, not the result. operator+/- pass operands at the
-        // result's precision, but fma passes wider promoted components; sizing from the
-        // result then admits a shift whose multiply overflows promoted_sig_type.
-        constexpr auto max_shift {detail::make_positive_unsigned(std::numeric_limits<promoted_sig_type>::digits10 - detail::operand_precision_v<T> - 1)};
         const auto shift {detail::make_positive_unsigned(lhs_exp - rhs_exp)};
 
-        if (shift > max_shift)
-        {
-            auto round {_boost_decimal_global_rounding_mode};
-
-            #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
-
-            if (!BOOST_DECIMAL_IS_CONSTANT_EVALUATED(lhs))
-            {
-                round = fegetround();
-            }
-
-            #endif
-
-            // Resolve fe_dec_toward_zero into the equivalent directional mode
-            // for the result's sign so the down/up paths below cover it too.
-            // (toward zero == toward -inf for positive results, == toward +inf
-            // for negative results.)
-            if (round == rounding_mode::fe_dec_toward_zero)
-            {
-                const bool resolved_use_lhs {big_lhs != 0U && (lhs_exp > rhs_exp)};
-                const bool result_is_neg {resolved_use_lhs ? lhs.isneg() : rhs.isneg()};
-                round = result_is_neg ? rounding_mode::fe_dec_upward : rounding_mode::fe_dec_downward;
-            }
-
-            if (BOOST_DECIMAL_LIKELY(round != rounding_mode::fe_dec_downward && round != rounding_mode::fe_dec_upward))
-            {
-                return big_lhs != 0U && (lhs_exp > rhs_exp) ?
-                                    ReturnType{lhs.full_significand(), lhs.biased_exponent(), lhs.isneg()} :
-                                    ReturnType{rhs.full_significand(), rhs.biased_exponent(), rhs.isneg()};
-            }
-
-            // The direction of a mode depends on the sign of the result: upward on a negative
-            // result goes toward zero. Away from zero adds one to big, toward zero takes one.
-            const bool use_lhs {lhs_exp > rhs_exp};
-            const bool neg {use_lhs ? lhs.isneg() : rhs.isneg()};
-            const bool away {round == (neg ? rounding_mode::fe_dec_downward : rounding_mode::fe_dec_upward)};
-            auto big {use_lhs ? big_lhs : big_rhs};
-            auto big_exp {use_lhs ? lhs_exp : rhs_exp};
-
-            if (lhs.isneg() == rhs.isneg())
-            {
-                // E.g. 5e+95 + 4e-100 is 5.000001e+95 away from zero and 5e+95 toward it
-                if (away)
-                {
-                    ++big;
-                }
-            }
-            else if (!away)
-            {
-                // E.g. 1e+95 - 4e-100 is 9.999999e+94 toward zero, thus a power of ten needs a digit
-                if (is_power_of_10(big))
-                {
-                    --big;
-                    big *= 10U;
-                    big += 9U;
-                    --big_exp;
-                }
-                else
-                {
-                    --big;
-                }
-            }
-
-            return ReturnType{big, big_exp, neg};
-        }
+        // The kernels above leave a shift of 3 or less, or two operands of p digits whose
+        // larger exponent is in the subnormal range. Thus the shift is below p and the product fits.
+        BOOST_DECIMAL_ASSERT(static_cast<int>(shift) < detail::precision_v<ReturnType>);
 
         if (lhs_exp < rhs_exp)
         {
@@ -598,16 +596,41 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto d128_add_impl_new(const T& lhs, const T& rhs) 
         return ReturnType{lhs.full_significand(), lhs.biased_exponent(), lhs.isneg()};
     }
 
-    // Phase 1 fast path guard: only enter when inputs are at the return type's
-    // precision (operator+/- callers); FMA passes promoted components (wider sigs).
-    constexpr bool fast_path_eligible {
-        std::is_same<typename T::significand_type, typename ReturnType::significand_type>::value};
-
     // Phase 1 same-exp fast path: stays in uint128 (no u256 promotion, no u256 trailing add).
     // The other rounding modes go through aligned_add_in_mode.
-    BOOST_DECIMAL_IF_CONSTEXPR (fast_path_eligible)
+    if (lhs_exp == rhs_exp)
     {
-        if (lhs_exp == rhs_exp)
+        bool default_rounding {_boost_decimal_global_rounding_mode == rounding_mode::fe_dec_to_nearest};
+        #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
+        if (!BOOST_DECIMAL_IS_CONSTANT_EVALUATED(lhs))
+        {
+            default_rounding = (_boost_decimal_global_runtime_rounding_mode == rounding_mode::fe_dec_to_nearest);
+        }
+        #endif
+        if (BOOST_DECIMAL_LIKELY(default_rounding))
+        {
+            return d128_uint128_aligned_kernel<ReturnType>(
+                big_lhs, big_rhs, lhs_exp, rhs_exp, 0U,
+                lhs.isneg(), rhs.isneg());
+        }
+        return aligned_add_in_mode<ReturnType, int128::uint128_t>(
+            big_lhs, big_rhs, lhs_exp, rhs_exp, 0U,
+            lhs.isneg(), rhs.isneg());
+    }
+
+    // Align to the smaller exponent
+    if (lhs_exp != rhs_exp)
+    {
+        const auto shift {detail::make_positive_unsigned(lhs_exp - rhs_exp)};
+
+        // Phase 1 small-diff fast path: for shifts in [1, 3], the aligned multiply
+        // still fits in uint128 (precision 34 + shift 3 = 37 <= digits10(uint128) = 38).
+        // Skipping u256 saves ~50 cycles per op vs the u256 path below. Other
+        // rounding modes go through aligned_add_in_mode.
+        // No LIKELY hint: random-exp workloads have shift >> 3, accumulation has
+        // shift <= 3, so neither prediction wins universally.
+        constexpr auto u128_small_diff_limit {3U};
+        if (shift <= u128_small_diff_limit)
         {
             bool default_rounding {_boost_decimal_global_rounding_mode == rounding_mode::fe_dec_to_nearest};
             #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
@@ -619,128 +642,23 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto d128_add_impl_new(const T& lhs, const T& rhs) 
             if (BOOST_DECIMAL_LIKELY(default_rounding))
             {
                 return d128_uint128_aligned_kernel<ReturnType>(
-                    big_lhs, big_rhs, lhs_exp, rhs_exp, 0U,
-                    lhs.isneg(), rhs.isneg());
-            }
-            return aligned_add_in_mode<ReturnType, int128::uint128_t>(
-                big_lhs, big_rhs, lhs_exp, rhs_exp, 0U,
-                lhs.isneg(), rhs.isneg());
-        }
-    }
-
-    // Align to larger exponent
-    if (lhs_exp != rhs_exp)
-    {
-        // Size the shift from the operand, not the result. operator+/- pass operands at the
-        // result's precision, but fma passes wider promoted components; sizing from the
-        // result then admits a shift whose multiply overflows promoted_sig_type.
-        constexpr auto max_shift {detail::make_positive_unsigned(std::numeric_limits<promoted_sig_type>::digits10 - detail::operand_precision_v<T> - 1)};
-        const auto shift {detail::make_positive_unsigned(lhs_exp - rhs_exp)};
-
-        // Phase 1 small-diff fast path: for shifts in [1, 3], the aligned multiply
-        // still fits in uint128 (precision 34 + shift 3 = 37 <= digits10(uint128) = 38).
-        // Skipping u256 saves ~50 cycles per op vs the u256 path below. Other
-        // rounding modes go through aligned_add_in_mode.
-        // No LIKELY hint: random-exp workloads have shift >> 3, accumulation has
-        // shift <= 3, so neither prediction wins universally.
-        BOOST_DECIMAL_IF_CONSTEXPR (fast_path_eligible)
-        {
-            constexpr auto u128_small_diff_limit {3U};
-            if (shift <= u128_small_diff_limit)
-            {
-                bool default_rounding {_boost_decimal_global_rounding_mode == rounding_mode::fe_dec_to_nearest};
-                #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
-                if (!BOOST_DECIMAL_IS_CONSTANT_EVALUATED(lhs))
-                {
-                    default_rounding = (_boost_decimal_global_runtime_rounding_mode == rounding_mode::fe_dec_to_nearest);
-                }
-                #endif
-                if (BOOST_DECIMAL_LIKELY(default_rounding))
-                {
-                    return d128_uint128_aligned_kernel<ReturnType>(
-                        big_lhs, big_rhs, lhs_exp, rhs_exp, static_cast<unsigned>(shift),
-                        lhs.isneg(), rhs.isneg());
-                }
-                return aligned_add_in_mode<ReturnType, int128::uint128_t>(
                     big_lhs, big_rhs, lhs_exp, rhs_exp, static_cast<unsigned>(shift),
                     lhs.isneg(), rhs.isneg());
             }
-            // Further apart with a normal result: the uint128 band kernel. The
-            // result has its first digit p - 2 or more above the big exponent.
-            else if ((lhs_exp > rhs_exp ? lhs_exp : rhs_exp) + detail::precision_v<ReturnType> - 2 >= std::numeric_limits<ReturnType>::min_exponent10)
-            {
-                return lhs_exp > rhs_exp ?
-                    band_add_kernel<ReturnType, int128::uint128_t>(big_lhs, lhs_exp, lhs.isneg(), big_rhs, rhs.isneg(), static_cast<unsigned>(shift)) :
-                    band_add_kernel<ReturnType, int128::uint128_t>(big_rhs, rhs_exp, rhs.isneg(), big_lhs, lhs.isneg(), static_cast<unsigned>(shift));
-            }
+            return aligned_add_in_mode<ReturnType, int128::uint128_t>(
+                big_lhs, big_rhs, lhs_exp, rhs_exp, static_cast<unsigned>(shift),
+                lhs.isneg(), rhs.isneg());
         }
-
-        if (shift > max_shift)
+        // Further apart with a normal result: the uint128 band kernel. The
+        // result has its first digit p - 2 or more above the big exponent.
+        else if ((lhs_exp > rhs_exp ? lhs_exp : rhs_exp) + detail::precision_v<ReturnType> - 2 >= std::numeric_limits<ReturnType>::min_exponent10)
         {
-            auto round {_boost_decimal_global_rounding_mode};
-
-            #ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
-
-            if (!BOOST_DECIMAL_IS_CONSTANT_EVALUATED(lhs))
-            {
-                round = fegetround();
-            }
-
-            #endif
-
-            // Resolve fe_dec_toward_zero into the equivalent directional mode
-            // for the result's sign so the down/up paths below cover it too.
-            // (toward zero == toward -inf for positive results, == toward +inf
-            // for negative results.)
-            if (round == rounding_mode::fe_dec_toward_zero)
-            {
-                const bool resolved_use_lhs {big_lhs != 0U && (lhs_exp > rhs_exp)};
-                const bool result_is_neg {resolved_use_lhs ? lhs.isneg() : rhs.isneg()};
-                round = result_is_neg ? rounding_mode::fe_dec_upward : rounding_mode::fe_dec_downward;
-            }
-
-            if (BOOST_DECIMAL_LIKELY(round != rounding_mode::fe_dec_downward && round != rounding_mode::fe_dec_upward))
-            {
-                return big_lhs != 0U && (lhs_exp > rhs_exp) ?
-                                    ReturnType{lhs.full_significand(), lhs.biased_exponent(), lhs.isneg()} :
-                                    ReturnType{rhs.full_significand(), rhs.biased_exponent(), rhs.isneg()};
-            }
-
-            // The direction of a mode depends on the sign of the result: upward on a negative
-            // result goes toward zero. Away from zero adds one to big, toward zero takes one.
-            const bool use_lhs {lhs_exp > rhs_exp};
-            const bool neg {use_lhs ? lhs.isneg() : rhs.isneg()};
-            const bool away {round == (neg ? rounding_mode::fe_dec_downward : rounding_mode::fe_dec_upward)};
-            auto big {use_lhs ? big_lhs : big_rhs};
-            auto big_exp {use_lhs ? lhs_exp : rhs_exp};
-
-            if (lhs.isneg() == rhs.isneg())
-            {
-                // E.g. 5e+95 + 4e-100 is 5.000001e+95 away from zero and 5e+95 toward it
-                if (away)
-                {
-                    ++big;
-                }
-            }
-            else if (!away)
-            {
-                // E.g. 1e+95 - 4e-100 is 9.999999e+94 toward zero, thus a power of ten needs a digit
-                if (is_power_of_10(big))
-                {
-                    --big;
-                    big *= 10U;
-                    big += 9U;
-                    --big_exp;
-                }
-                else
-                {
-                    --big;
-                }
-            }
-
-            return ReturnType{big, big_exp, neg};
+            return band_add_selected<ReturnType>(big_lhs, lhs_exp, lhs.isneg(), big_rhs, rhs_exp, rhs.isneg(), static_cast<unsigned>(shift));
         }
 
+        // The kernels above leave two operands of p digits whose larger exponent is in the
+        // subnormal range. Thus the shift is below p and the product fits.
+        BOOST_DECIMAL_ASSERT(static_cast<int>(shift) < detail::precision_v<ReturnType>);
         const auto shift_pow10 {detail::pow10_256(shift)};
 
         if (lhs_exp < rhs_exp)
