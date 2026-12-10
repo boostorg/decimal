@@ -14,11 +14,11 @@
 #include <boost/decimal/detail/remove_trailing_zeros.hpp>
 #include <boost/decimal/detail/cmath/log.hpp>
 #include <boost/decimal/detail/cmath/impl/exp_impl.hpp>
-#include <boost/decimal/detail/cmath/impl/big_int.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -256,12 +256,363 @@ constexpr auto pow_near_boundary(const digits_type& sig, const int p) noexcept -
     return r < w || r > m - w;
 }
 
-// The sign of x^y - b * 10^q for x = sig * 10^e > 0 and y = sy * 10^ey, negative with neg_y, or 2 where the integers do
-// not fit: y = a / d in lowest terms compares x^a to (b * 10^q)^d, or 1 to (b * 10^q)^d * x^a for y < 0
+// The offsets c of the first 262 primes 2^63 - c below 2^63, in order
+template <bool>
+struct pow_rns_table
+{
+    static constexpr std::uint16_t c[262] =
+    {
+        25, 165, 259, 301, 375, 387, 391, 409, 457, 471, 517, 529, 549, 627, 649, 669,
+        711, 735, 751, 849, 871, 891, 915, 1011, 1069, 1095, 1129, 1179, 1221, 1237, 1249, 1297,
+        1299, 1309, 1357, 1395, 1467, 1489, 1501, 1531, 1551, 1561, 1575, 1609, 1629, 1635, 1755, 1809,
+        1831, 1855, 1909, 1941, 2025, 2169, 2247, 2251, 2289, 2301, 2319, 2331, 2365, 2379, 2401, 2455,
+        2515, 2635, 2739, 2761, 2847, 2851, 2859, 2905, 2961, 3007, 3075, 3127, 3261, 3339, 3379, 3441,
+        3519, 3567, 3639, 3667, 3747, 3757, 3769, 3819, 3831, 3835, 3855, 3939, 3967, 3975, 4011, 4059,
+        4071, 4081, 4105, 4119, 4135, 4195, 4237, 4239, 4245, 4249, 4267, 4321, 4351, 4357, 4569, 4581,
+        4659, 4699, 4737, 4785, 4791, 4869, 4897, 4995, 5059, 5085, 5217, 5239, 5457, 5487, 5499, 5521,
+        5605, 5655, 5679, 5781, 5869, 5887, 5985, 6009, 6045, 6087, 6349, 6387, 6439, 6451, 6477, 6505,
+        6519, 6559, 6565, 6577, 6645, 6667, 6705, 6709, 6745, 6747, 6799, 6835, 6841, 6967, 6985, 7035,
+        7065, 7129, 7269, 7299, 7311, 7341, 7357, 7381, 7461, 7471, 7539, 7651, 7707, 7725, 7837, 7927,
+        7969, 7989, 8095, 8175, 8199, 8299, 8325, 8425, 8437, 8515, 8571, 8647, 8677, 8721, 8725, 8787,
+        8839, 8845, 8865, 8949, 9021, 9037, 9057, 9267, 9421, 9429, 9487, 9547, 9565, 9609, 9639, 9679,
+        9747, 9775, 9777, 9795, 9799, 9867, 9981, 9999, 10015, 10035, 10041, 10101, 10237, 10251, 10285, 10287,
+        10321, 10435, 10465, 10485, 10489, 10509, 10635, 10665, 10717, 10789, 10807, 10861, 10885, 10917, 10965, 11055,
+        11115, 11121, 11169, 11185, 11191, 11211, 11251, 11259, 11295, 11307, 11337, 11391, 11407, 11491, 11521, 11557,
+        11575, 11725, 11751, 11785, 11797, 11869
+    };
+};
+
+template <bool b>
+constexpr std::uint16_t pow_rns_table<b>::c[262];
+
+// a * b modulo m = 2^63 - c for a and b below 2^63: 2^63 = c (mod m) folds the high part two times
+constexpr auto rns_mul(const std::uint64_t a, const std::uint64_t b, const std::uint64_t c) noexcept -> std::uint64_t
+{
+    constexpr std::uint64_t mask {(UINT64_C(1) << 63U) - 1U};
+    std::uint64_t hi {};
+    const auto lo {boost::int128::detail::umul(a, b, hi)};
+    std::uint64_t h2 {};
+    const auto l2 {boost::int128::detail::umul((hi << 1U) | (lo >> 63U), c, h2)};
+    const auto s {l2 + (lo & mask)};
+    h2 += s < l2 ? 1U : 0U;
+    const auto r {((h2 << 1U) | (s >> 63U)) * c + (s & mask)};
+    const auto m {(UINT64_C(1) << 63U) - c};
+    return r >= m ? r - m : r;
+}
+
+// v modulo m = 2^63 - c, with 2^64 = 2c (mod m)
+constexpr auto rns_red(const std::uint64_t v, const std::uint64_t c) noexcept -> std::uint64_t
+{
+    const auto m {(UINT64_C(1) << 63U) - c};
+    const auto r {(v >> 63U) * c + (v & ((UINT64_C(1) << 63U) - 1U))};
+    return r >= m ? r - m : r;
+}
+
+constexpr auto rns_red(const boost::int128::uint128_t& v, const std::uint64_t c) noexcept -> std::uint64_t
+{
+    const auto m {(UINT64_C(1) << 63U) - c};
+    const auto r {rns_mul(rns_red(v.high, c), 2U * c, c) + rns_red(v.low, c)};
+    return r >= m ? r - m : r;
+}
+
+constexpr auto rns_pow(std::uint64_t v, std::uint64_t n, const std::uint64_t c) noexcept -> std::uint64_t
+{
+    std::uint64_t r {1U};
+    for (; n != 0U; n >>= 1U)
+    {
+        if ((n & 1U) != 0U)
+        {
+            r = rns_mul(r, v, c);
+        }
+        v = rns_mul(v, v, c);
+    }
+    return r;
+}
+
+// An upper bound m * 2^e of a positive integer, with m from 2^63
+struct rns_up
+{
+    std::uint64_t m;
+    int e;
+};
+
+constexpr auto rns_up_of(const boost::int128::uint128_t& v) noexcept -> rns_up
+{
+    const int bits {128 - boost::int128::countl_zero(v)};
+    if (bits <= 64)
+    {
+        return {v.low << static_cast<unsigned>(64 - bits), bits - 64};
+    }
+    const auto top {(v >> static_cast<unsigned>(bits - 64)).low};
+    return top == UINT64_MAX ? rns_up {UINT64_C(1) << 63U, bits - 63} : rns_up {top + 1U, bits - 64};
+}
+
+constexpr auto rns_up_mul(const rns_up& a, const rns_up& b) noexcept -> rns_up
+{
+    std::uint64_t hi {};
+    const auto lo {boost::int128::detail::umul(a.m, b.m, hi)};
+    int e {a.e + b.e + 64};
+    if ((hi >> 63U) == 0U)
+    {
+        hi = (hi << 1U) | (lo >> 63U);
+        --e;
+    }
+    return hi == UINT64_MAX ? rns_up {UINT64_C(1) << 63U, e + 1} : rns_up {hi + 1U, e};
+}
+
+constexpr auto rns_up_pow(rns_up v, unsigned n) noexcept -> rns_up
+{
+    rns_up r {UINT64_C(1) << 63U, -63};
+    for (; n != 0U; n >>= 1U)
+    {
+        if ((n & 1U) != 0U)
+        {
+            r = rns_up_mul(r, v);
+        }
+        v = rns_up_mul(v, v);
+    }
+    return r;
+}
+
+// The sign of L - R for L = s^al 10^kl and R = b^d s^ar 10^kr, or 2 where they are from 2^16503. The residues of
+// D = L - R modulo n primes m with a product M > 4 max(L, R) give D / M = sum(c / m) modulo 1 with c = D (M / m)^-1
+// modulo m. D = 0 has all residues 0. Else the sum is in (0, 1/4) for D > 0 and in (3/4, 1) for D < 0. Each pass adds
+// A words of 64 bits of each c / m, rounded down, so that the sum is below n units of the last word under the exact
+// one: the pass tells the sign, or the sum is u < n units below an integer and the next pass goes on from there.
+template <int A>
+constexpr auto rns_sign(const boost::int128::uint128_t& s, const unsigned al, const unsigned ar, const boost::int128::uint128_t& b, const unsigned d,
+                        const unsigned kl, const unsigned kr) noexcept -> int
+{
+    constexpr int max_bits {63 * 262 - 3};
+    if (kl > 5000U || kr > 5000U)
+    {
+        return 2;
+    }
+    const auto su {rns_up_of(s)};
+    const auto ten {rns_up_of(boost::int128::uint128_t {10U})};
+    const auto lu {rns_up_mul(rns_up_pow(su, al), rns_up_pow(ten, kl))};
+    const auto ru {rns_up_mul(rns_up_mul(rns_up_pow(rns_up_of(b), d), rns_up_pow(su, ar)), rns_up_pow(ten, kr))};
+    const int bits {(lu.e > ru.e ? lu.e : ru.e) + 64};
+    if (bits > max_bits)
+    {
+        return 2;
+    }
+    const auto n {static_cast<unsigned>(bits + 65) / 63U};
+
+    std::uint64_t u {};
+    for (unsigned pass {};; ++pass)
+    {
+        std::uint64_t acc[static_cast<std::size_t>(A + 1)] {};
+        bool any {false};
+        for (unsigned i {}; i < n; ++i)
+        {
+            const std::uint64_t c {pow_rns_table<true>::c[i]};
+            const auto m {(UINT64_C(1) << 63U) - c};
+            const auto sm {rns_red(s, c)};
+            const auto l {rns_mul(rns_pow(sm, al, c), rns_pow(10U, kl, c), c)};
+            const auto r {rns_mul(rns_mul(rns_pow(rns_red(b, c), d, c), rns_pow(sm, ar, c), c), rns_pow(10U, kr, c), c)};
+            const auto dm {l >= r ? l - r : l + m - r};
+            if (dm == 0U)
+            {
+                continue;
+            }
+            any = true;
+            // M / m modulo m: the other primes are c - cj more
+            std::uint64_t w {1U};
+            std::uint64_t part {1U};
+            for (unsigned j {}; j < n; ++j)
+            {
+                if (j != i)
+                {
+                    const std::uint64_t cj {pow_rns_table<true>::c[j]};
+                    part *= j < i ? c - cj : cj - c;
+                }
+                if ((j & 3U) == 3U || j + 1U == n)
+                {
+                    w = rns_mul(w, part, c);
+                    part = 1U;
+                }
+            }
+            if (((n - 1U - i) & 1U) != 0U)
+            {
+                w = m - w;
+            }
+            auto x {rns_mul(dm, rns_pow(w, m - 2U, c), c)};
+            if (pass != 0U)
+            {
+                x = rns_mul(x, rns_pow(2U * c, static_cast<std::uint64_t>(A) * pass, c), c);
+            }
+            for (int k {A - 1}; k >= 0; --k)
+            {
+                auto q {boost::int128::detail::udiv_2by1(x, 0U, m, x)};
+                for (int t {k}; t <= A && q != 0U; ++t)
+                {
+                    acc[t] += q;
+                    q = acc[t] < q ? 1U : 0U;
+                }
+            }
+        }
+        if (!any)
+        {
+            return 0;
+        }
+        if (pass == 0U)
+        {
+            if ((acc[A - 1] >> 63U) == 0U)
+            {
+                return 1;
+            }
+        }
+        else
+        {
+            if (acc[A] >= u)
+            {
+                return 1;
+            }
+            if (u - acc[A] >= 2U)
+            {
+                return -1;
+            }
+        }
+        // The sum is 2^(64 A) - acc units below an integer: under n of them, the sign is not known yet
+        bool ones {acc[0] != 0U && 0U - acc[0] < n};
+        for (int k {1}; k < A; ++k)
+        {
+            ones = ones && acc[k] == UINT64_MAX;
+        }
+        if (!ones)
+        {
+            return -1;
+        }
+        u = 0U - acc[0];
+    }
+}
+
+// A positive integer v with m * 2^e <= v <= (m + err) * 2^e, for m of K words from 2^(64 K - 1), low word first
+template <int K>
+struct pow_top
+{
+    std::uint64_t m[static_cast<std::size_t>(K)];
+    int e;
+    std::uint64_t err;
+};
+
+template <int K>
+constexpr auto pow_top_of(const boost::int128::uint128_t& v) noexcept -> pow_top<K>
+{
+    static_assert(K >= 2, "the value is exact in two words");
+    pow_top<K> r {};
+    const int z {boost::int128::countl_zero(v)};
+    const auto t {v << static_cast<unsigned>(z)};
+    r.m[K - 1] = t.high;
+    r.m[K - 2] = t.low;
+    r.e = 128 - z - 64 * K;
+    return r;
+}
+
+// a * b with the top K words of the product: the error is below ea + eb + 2 units, and two times that after a shift
+template <int K>
+constexpr auto pow_top_mul(const pow_top<K>& a, const pow_top<K>& b) noexcept -> pow_top<K>
+{
+    std::uint64_t p[static_cast<std::size_t>(2 * K)] {};
+    for (int i {}; i < K; ++i)
+    {
+        std::uint64_t carry {};
+        for (int j {}; j < K; ++j)
+        {
+            const auto t {static_cast<boost::int128::uint128_t>(a.m[i]) * b.m[j] + p[i + j] + carry};
+            p[i + j] = t.low;
+            carry = t.high;
+        }
+        p[i + K] = carry;
+    }
+    pow_top<K> r {};
+    const bool shift {(p[2 * K - 1] >> 63U) == 0U};
+    bool rest {a.err != 0U || b.err != 0U};
+    for (int i {}; i < K; ++i)
+    {
+        rest = rest || p[i] != 0U;
+        r.m[i] = shift ? (p[i + K] << 1U) | (p[i + K - 1] >> 63U) : p[i + K];
+    }
+    r.e = a.e + b.e + 64 * K - (shift ? 1 : 0);
+    r.err = rest ? 2U * (a.err + b.err) + 4U : 0U;
+    return r;
+}
+
+template <int K>
+constexpr auto pow_top_pow(pow_top<K> v, unsigned n) noexcept -> pow_top<K>
+{
+    auto r {pow_top_of<K>(boost::int128::uint128_t {1U})};
+    for (; n != 0U; n >>= 1U)
+    {
+        if ((n & 1U) != 0U)
+        {
+            r = pow_top_mul(r, v);
+        }
+        if (n > 1U)
+        {
+            v = pow_top_mul(v, v);
+        }
+    }
+    return r;
+}
+
+// The sign of l - r where the bounds tell it, else 2
+template <int K>
+constexpr auto pow_top_cmp(pow_top<K> l, pow_top<K> r) noexcept -> int
+{
+    if (l.e != r.e)
+    {
+        // The larger exponent with a mantissa from 2^(64 K - 1) is above the other with its error, or one bit off
+        auto& lo {l.e < r.e ? l : r};
+        const auto& hi {l.e < r.e ? r : l};
+        if (hi.e - lo.e != 1)
+        {
+            return l.e < r.e ? -1 : 1;
+        }
+        for (int i {}; i < K; ++i)
+        {
+            lo.m[i] = (lo.m[i] >> 1U) | (i + 1 < K ? lo.m[i + 1] << 63U : 0U);
+        }
+        lo.err = lo.err / 2U + 2U;
+        ++lo.e;
+    }
+    int c {};
+    for (int i {K - 1}; i >= 0 && c == 0; --i)
+    {
+        c = l.m[i] < r.m[i] ? -1 : l.m[i] > r.m[i] ? 1 : 0;
+    }
+    if (c == 0)
+    {
+        return l.err == 0U && r.err == 0U ? 0 : 2;
+    }
+    // |l - r| above the error of the smaller one
+    const auto& big {c > 0 ? l : r};
+    const auto& low {c > 0 ? r : l};
+    std::uint64_t borrow {};
+    bool high {false};
+    std::uint64_t d0 {};
+    for (int i {}; i < K; ++i)
+    {
+        const auto t {big.m[i] - low.m[i] - borrow};
+        borrow = (big.m[i] < low.m[i] || (big.m[i] == low.m[i] && borrow != 0U)) ? 1U : 0U;
+        if (i == 0)
+        {
+            d0 = t;
+        }
+        else
+        {
+            high = high || t != 0U;
+        }
+    }
+    return high || d0 > low.err ? c : 2;
+}
+
+// The sign of x^y - b * 10^q for x = sig * 10^e > 0 and y = sy * 10^ey, negative with neg_y, or 2 where the integers are
+// too large: y = a / d in lowest terms compares x^a to (b * 10^q)^d, or 1 to (b * 10^q)^d * x^a for y < 0
 BOOST_DECIMAL_NO_INLINE constexpr auto pow_side(const boost::int128::uint128_t& sig, const int e, const boost::int128::uint128_t& sy, const int ey,
                         const bool neg_y, const boost::int128::uint128_t& b, const int q) noexcept -> int
 {
-    using big = big_int<256>;
     // An integer y with trailing zeros has ey > 0, and a is at most 4096
     if (ey < -38 || ey > 3)
     {
@@ -283,23 +634,30 @@ BOOST_DECIMAL_NO_INLINE constexpr auto pow_side(const boost::int128::uint128_t& 
     {
         return 2;
     }
-    big lhs {};
-    big rhs {};
-    big t {};
-    big_pow(sig, static_cast<unsigned>(a), lhs, t);
-    big_pow(b, static_cast<unsigned>(d), rhs, t);
-    int le {e * static_cast<int>(a)};
-    int re {q * static_cast<int>(d)};
-    if (neg_y)
+    const auto ua {static_cast<unsigned>(a)};
+    const auto ud {static_cast<unsigned>(d)};
+    // A boundary has precision + 1 digits and then zeros
+    const auto tb {remove_trailing_zeros(b)};
+    const int le {neg_y ? 0 : e * static_cast<int>(ua)};
+    const int re {(q + static_cast<int>(tb.number_of_removed_zeros)) * static_cast<int>(ud) + (neg_y ? e * static_cast<int>(ua) : 0)};
+    const auto al {neg_y ? 0U : ua};
+    const auto ar {neg_y ? ua : 0U};
+    const auto kl {static_cast<unsigned>(le >= re ? le - re : 0)};
+    const auto kr {static_cast<unsigned>(le >= re ? 0 : re - le)};
+    // The top words of the two products tell the sign, but for a difference below 2^-200 of them
+    constexpr int K {4};
+    if (kl <= 5000U && kr <= 5000U)
     {
-        big_mul(rhs, lhs, t);
-        big_copy(t, rhs);
-        re += le;
-        big_set(lhs, 1U, 0);
-        le = 0;
+        const auto ls {pow_top_of<K>(sig)};
+        const auto ten {pow_top_of<K>(boost::int128::uint128_t {10U})};
+        const int first {pow_top_cmp(pow_top_mul(pow_top_pow(ls, al), pow_top_pow(ten, kl)),
+                                     pow_top_mul(pow_top_mul(pow_top_pow(pow_top_of<K>(tb.trimmed_number), ud), pow_top_pow(ls, ar)), pow_top_pow(ten, kr)))};
+        if (first != 2)
+        {
+            return first;
+        }
     }
-    big_mul_pow10(le >= re ? lhs : rhs, le >= re ? le - re : re - le);
-    return lhs.ok && rhs.ok ? big_cmp(lhs, rhs) : 2;
+    return rns_sign<4>(sig, al, ar, tb.trimmed_number, ud, kl, kr);
 }
 
 // x^y for x = (1 + w) * 10^s next to a power of 10 with an integer s y and a small t = y ln(1 + w): 10^(s y) (1 +
