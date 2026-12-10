@@ -21,6 +21,10 @@ With xref:config.adoc#configuration_user[`BOOST_DECIMAL_FAST_MATH`], the functio
 The results for zero, infinity, NaN and arguments outside the domain are then outside the contract of the functions, and they are different from one function to the next.
 For example, `log10(0)` gives 0, `log(0)` gives an encoding of negative infinity, and `atanh(1)` gives 0.
 
+Next to a rounding boundary, `pow` can decide the result with exact integers on the stack.
+With GCC 16 and `-O2` on x86-64, this step and its callers need about 11 KB of stack.
+On a target with a small stack, such as a microcontroller, make sure that the stack has this room before you call `pow`.
+
 == Basic Operations
 [#basic_cmath_ops]
 |===

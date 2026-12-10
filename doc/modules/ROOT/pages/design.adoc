@@ -28,12 +28,14 @@ By meeting this requirement, and Boost.Math's conceptual requirements for a user
 IEEE 754 specifies for correct rounding: "This standard’s method of converting an infinitely precise result to a floating-point number, as determined by the applicable rounding direction. A floating-point number so obtained is said to be correctly rounded."
 
 With the default xref:cfloat.adoc[evaluation method], the functions in this list compute in the type of the argument and round one time to that type, in the current rounding mode.
-With a wider evaluation method, they round one time to the wider type, and the conversion to the type of the result can round again.
+With a wider evaluation method, all of them except `pow` round one time to the wider type, and the conversion to the type of the result can round again.
 Most paths use an error bound to find if the result is clear of a rounding boundary, and if not, they compute again with more digits.
 The last computation has no such check.
 For some arguments, such as small arguments of `log1p` and `acosh`, the first computation is also the last.
 
 - `exp`, `exp2`, `expm1`, `log`, `log10`, `log2`, `log1p`
+- `pow`, `hypot`
+- `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`
 - `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
 
 The aim is a correctly rounded result, but there is no proof for all arguments.
@@ -44,10 +46,17 @@ The search covers all positive finite arguments in the canonical encoding, subno
 It does not include the arguments with an exact result: 1, the powers of 10 for `log10` and the powers of 2 for `log2`.
 For `decimal32_t`, the search computes each argument.
 For `decimal64_t`, it does not: a lattice method finds all the arguments whose result is within 10^-15^ ULP of a rounding boundary, and the search checks each of these.
-This search is a test of the arguments, not a proof of the error bound, and it is not in this repository.
+For `exp`, `exp2`, `expm1`, and the trigonometric and hyperbolic functions and their inverses, except `atan2` and `atanh`, a test of all canonical `decimal32_t` arguments found each result correctly rounded in the five rounding modes.
+For `decimal64_t`, the lattice method also covers these arguments, and each argument that it found gives a correctly rounded result:
+
+- `asin` and `acos` for 10^-9^ \<= |x| < 1
+- `atan` for 10^-9^ \<= |x| < 10^31^
+- `sin`, `cos` and `tan` for 10^-9^ \<= |x| < 10
+
+These searches are a test of the arguments, not a proof of the error bound, and they are not in this repository.
 `sqrt` and `cbrt` are correctly rounded for finite arguments in their canonical encoding, when they compute in the type of the argument.
 
-The other elementary and special functions, such as `pow`, `sin` and `tgamma`, do not meet the definition of correctly rounded.
+The special functions, such as `erf` and `tgamma`, do not meet the definition of correctly rounded.
 From the https://www.netlib.org/misc/intel/README.txt[Intel libdfp README]: "binary floating-point mathematical functions
 implemented for example in C or other compiler math libraries are in general
 not correctly rounded either".
