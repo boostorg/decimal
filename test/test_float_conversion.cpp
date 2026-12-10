@@ -9,6 +9,7 @@
 #include <random>
 #include <cmath>
 #include <climits>
+#include <cstring>
 
 #if defined(__clang__)
 #  pragma clang diagnostic push
@@ -76,7 +77,7 @@ void test_compute_float64()
     BOOST_TEST_EQ(compute_float64(-325, 5U * dist(gen), false, success), 0.0);
     BOOST_TEST_EQ(compute_float64(static_cast<std::int64_t>(dist(gen)) * 50U, 0, false, success), 0.0);
     BOOST_TEST_EQ(compute_float64(static_cast<std::int64_t>(dist(gen)) * 50U, 0, true, success), 0.0);
-    BOOST_TEST_EQ(compute_float64(300, UINT64_MAX, false, success), 0.0 * static_cast<double>(dist(gen)));
+    BOOST_TEST_EQ(compute_float64(300, UINT64_MAX, false, success), HUGE_VAL);
 
     // Composite
     BOOST_TEST_EQ(compute_float64(10 * static_cast<std::int64_t>(dist(gen)), 123456789, false, success), 123456789e10);
@@ -468,8 +469,44 @@ void test_signed_zero_and_infinity_to()
     test_signed_zero_and_infinity<decimal_fast128_t, Float>();
 }
 
+// Exercise the public cast, including the sign of zero and the full decimal128 coefficient.
+template <typename Decimal>
+void test_finite_to_binary64()
+{
+    struct test_case { const char* text; std::uint64_t bits; };
+    const test_case cases[] = {
+        {"1e1000", UINT64_C(0x7ff0000000000000)},
+        {"-1e1000", UINT64_C(0xfff0000000000000)},
+        {"-1e-1000", UINT64_C(0x8000000000000000)},
+        {"5e-324", UINT64_C(1)},
+        {"1234567890123456789e-340", UINT64_C(25)},
+        {"9007199254740993", UINT64_C(0x4340000000000000)},
+        {"9007199254740995", UINT64_C(0x4340000000000002)},
+        {"1.0000000000000001111", UINT64_C(0x3ff0000000000001)},
+        {"1.000000000000000111022302462515654", UINT64_C(0x3ff0000000000000)},
+        {"1.000000000000000111022302462515655", UINT64_C(0x3ff0000000000001)},
+        {"-2.470328229206232720882843964341106e-324", UINT64_C(0x8000000000000000)},
+        {"2.470328229206232720882843964341107e-324", UINT64_C(1)},
+        {"2.2250738585072011e-308", UINT64_C(0x000fffffffffffff)},
+        {"2.2250738585072012e-308", UINT64_C(0x0010000000000000)},
+        {"1.7976931348623158e308", UINT64_C(0x7fefffffffffffff)},
+        {"1.7976931348623159e308", UINT64_C(0x7ff0000000000000)},
+    };
+    for (const auto& c : cases)
+    {
+        Decimal value {};
+        const auto end {c.text + std::strlen(c.text)};
+        const auto parsed {boost::decimal::from_chars(c.text, end, value)};
+        BOOST_TEST(parsed.ec == std::errc() && parsed.ptr == end);
+        const auto bits {boost::decimal::detail::bit_cast<std::uint64_t>(static_cast<double>(value))};
+        BOOST_TEST_EQ(bits, c.bits);
+    }
+}
+
 int main()
 {
+    test_finite_to_binary64<boost::decimal::decimal128_t>();
+    test_finite_to_binary64<boost::decimal::decimal_fast128_t>();
     test_compute_float32();
     test_compute_float64();
     test_compute_float80_128();
