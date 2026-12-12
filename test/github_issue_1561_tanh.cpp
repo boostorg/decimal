@@ -47,6 +47,10 @@ void test_nearest()
     // Next to a rounding boundary and to 1, where the values of x next to each other give results that three words
     // of the quotient do not tell apart
     BOOST_TEST_EQ(tanh("-39.03237480524167175042270718447927"_DL), "-0.9999999999999999999999999999999997"_DL);
+    // Arguments found to put the result next to a rounding boundary, closer than three words tell apart: the
+    // inverse function of the boundary in five words gives the side
+    BOOST_TEST_EQ(tanh("0.08991092526460658770908114627118105"_DL), "0.08966942693260214262284936730053388"_DL);
+    BOOST_TEST_EQ(tanh("-0.08991092526460658753351924796785776"_DL), "-0.08966942693260214244869909307227444"_DL);
 }
 
 void test_directed()
@@ -60,6 +64,8 @@ void test_directed()
     BOOST_TEST_EQ(tanh(20_DD), 0.9999999999999999_DD);
     BOOST_TEST_EQ(tanh(9_DF), 0.9999999_DF);
     BOOST_TEST_EQ(tanh(50_DL), "0.9999999999999999999999999999999999"_DL);
+    // Arguments found to put the result next to a representable value, closer than three words tell apart
+    BOOST_TEST_EQ(tanh("0.08991092526460658700206456688736620"_DL), "0.08966942693260214192151762975639394"_DL);
     BOOST_TEST_EQ(tanh(1000_DD), 0.9999999999999999_DD);
     BOOST_TEST_EQ(tanh(-1000_DD), -1_DD);
 
@@ -68,6 +74,7 @@ void test_directed()
     BOOST_TEST_EQ(tanh(20_DD), 1_DD);
     BOOST_TEST_EQ(tanh(0.5_DF), 0.4621172_DF);
     BOOST_TEST_EQ(tanh("38.59464043656472178260823211117293"_DL), "0.9999999999999999999999999999999995"_DL);
+    BOOST_TEST_EQ(tanh("0.08991092526460658700206456688736620"_DL), "0.08966942693260214192151762975639395"_DL);
 
     fesetround(rounding_mode::fe_dec_toward_zero);
     BOOST_TEST_EQ(tanh(1e-30_DD), 9.999999999999999e-31_DD);

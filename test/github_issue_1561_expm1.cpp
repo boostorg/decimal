@@ -62,6 +62,12 @@ void test_nearest()
     // Next to a rounding boundary and to -1, where the values of x next to each other give results that three words
     // of the difference do not tell apart
     BOOST_TEST_EQ(expm1("-67.29728408730881346680779243949991"_DL), "-0.9999999999999999999999999999940685"_DL);
+    // Arguments found to put the result next to a rounding boundary, closer than three words tell apart: the
+    // inverse function of the boundary in five words gives the side
+    BOOST_TEST_EQ(expm1("1.213007565989904369219792565092558"_DL), "2.363585661048494290218744796467478"_DL);
+    BOOST_TEST_EQ(expm1("0.08990000000000000001300384521444055"_DL), "0.09406487174752889755573997410186829"_DL);
+    // The same for a large result, where the boundary plus 1 is not an integer of 127 bits
+    BOOST_TEST_EQ(expm1("100.0000000123456791587116858253784"_DL), "2.688117175002767427163469054375608E+43"_DL);
 
     #ifndef BOOST_DECIMAL_FAST_MATH
     BOOST_TEST_EQ(expm1(1000_DD), std::numeric_limits<decimal64_t>::infinity());
@@ -83,12 +89,19 @@ void test_directed()
     BOOST_TEST_EQ(expm1(-1e-30_DD), -1e-30_DD);
     BOOST_TEST_EQ(expm1(-100_DD), -1_DD);
     BOOST_TEST_EQ(expm1(0.5_DF), 0.6487212_DF);
+    // Arguments found to put the result next to a representable value, closer than three words tell apart
+    BOOST_TEST_EQ(expm1("1.213007565989904307752549998150721"_DL), "2.363585661048494083468409074112278"_DL);
+    BOOST_TEST_EQ(expm1("-1.213007565969904194096351605765927"_DL), "-0.7026982212463466865807250082084906"_DL);
+    BOOST_TEST_EQ(expm1("100.0000000123456793984025148385499"_DL), "2.688117175002768071480503215333621E+43"_DL);
 
     fesetround(rounding_mode::fe_dec_upward);
     BOOST_TEST_EQ(expm1(1e-30_DD), 1.000000000000001e-30_DD);
     BOOST_TEST_EQ(expm1(5e-390_DD), 5.00000001e-390_DD);
     BOOST_TEST_EQ(expm1(-0.5_DF), -0.3934693_DF);
     BOOST_TEST_EQ(expm1("-63.41791797246554717594688333531244"_DL), "-0.9999999999999999999999999997129561"_DL);
+    BOOST_TEST_EQ(expm1("1.213007565989904307752549998150721"_DL), "2.363585661048494083468409074112279"_DL);
+    BOOST_TEST_EQ(expm1("-1.213007565969904194096351605765927"_DL), "-0.7026982212463466865807250082084905"_DL);
+    BOOST_TEST_EQ(expm1("100.0000000123456793984025148385499"_DL), "2.688117175002768071480503215333622E+43"_DL);
 
     fesetround(rounding_mode::fe_dec_to_nearest);
     #endif

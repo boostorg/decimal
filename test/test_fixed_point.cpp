@@ -287,6 +287,88 @@ void test_near_rounding()
     BOOST_TEST(u38 * 1000U > u38);
 }
 
+#ifndef BOOST_DECIMAL_NO_CONSTEVAL_DETECTION
+constexpr rounding_mode all_modes[5] {rounding_mode::fe_dec_to_nearest, rounding_mode::fe_dec_upward, rounding_mode::fe_dec_downward,
+                                      rounding_mode::fe_dec_to_nearest_from_zero, rounding_mode::fe_dec_toward_zero};
+#else
+constexpr rounding_mode all_modes[1] {rounding_mode::fe_dec_to_nearest};
+#endif
+
+auto is_nearest(const rounding_mode mode) -> bool
+{
+    return mode == rounding_mode::fe_dec_to_nearest || mode == rounding_mode::fe_dec_to_nearest_from_zero;
+}
+
+// fx_near_boundary_mode in each mode for decimal128_t: the odd multiples of m for the nearest modes, else the even ones, and for the
+// nearest modes also the power of 10 at the bottom of each digit count, an even multiple
+void test_near_boundary_mode()
+{
+    const uint128_t p36 {detail::pow10(static_cast<uint128_t>(36))};
+    const std::uint64_t ms[3] {UINT64_C(500), UINT64_C(5000), UINT64_C(50000)};
+    const std::uint64_t w {8U};
+    for (const auto mode : all_modes)
+    {
+        fesetround(mode);
+        const bool nearest {is_nearest(mode)};
+        for (int len {}; len < 3; ++len)
+        {
+            const auto m {ms[len]};
+            const uint128_t base {p36 * (len == 0 ? UINT64_C(1) : len == 1 ? UINT64_C(10) : UINT64_C(100))};
+            for (const bool odd : {false, true})
+            {
+                const uint128_t k {base / m + (odd ? 12347U : 12346U)};
+                const std::uint64_t offsets[8] {0U, 1U, w - 1U, w, m - w - 1U, m - w, m - w + 1U, m - 1U};
+                for (const auto offset : offsets)
+                {
+                    const bool expected {offset < w ? odd == nearest : offset > m - w && odd != nearest};
+                    BOOST_TEST_EQ(detail::fx_near_boundary_mode<decimal128_t>(k * m + offset, w), expected);
+                }
+            }
+            BOOST_TEST(detail::fx_near_boundary_mode<decimal128_t>(base + w - 1U, w));
+            BOOST_TEST(!detail::fx_near_boundary_mode<decimal128_t>(base + w + 3U, w));
+            // Fewer digits than 34 keep the boundaries of either parity
+            BOOST_TEST(detail::fx_near_boundary_mode<decimal64_t>(base + 2U * m, w));
+        }
+    }
+    fesetround(rounding_mode::fe_dec_to_nearest);
+}
+
+// fx_try_round_mode in each mode for 19 digits: it rounds only away from the boundaries of the mode, and then as the
+// value just above the digits rounds
+template <typename T>
+void test_try_round_mode()
+{
+    const std::uint64_t unit {detail::pow10(static_cast<std::uint64_t>(18 - detail::precision_v<T>))};
+    const std::uint64_t p18 {detail::pow10(static_cast<std::uint64_t>(18))};
+    const std::uint64_t w {8U};
+    for (const auto mode : all_modes)
+    {
+        fesetround(mode);
+        const bool nearest {is_nearest(mode)};
+        for (const bool odd : {false, true})
+        {
+            const std::uint64_t k {2U * p18 / (5U * unit) + (odd ? 12347U : 12346U)};
+            const std::uint64_t offsets[6] {0U, w - 1U, w, 5U * unit - w, 5U * unit - w + 1U, 5U * unit - 1U};
+            for (const auto offset : offsets)
+            {
+                const std::uint64_t sig {k * 5U * unit + offset};
+                const bool near {offset < w ? odd == nearest : offset > 5U * unit - w && odd != nearest};
+                T out {};
+                BOOST_TEST_EQ(detail::fx_try_round_mode(sig, -40, false, w, out), !near);
+                if (!near)
+                {
+                    const bool up {mode == rounding_mode::fe_dec_upward || (nearest && sig % (10U * unit) >= 5U * unit)};
+                    BOOST_TEST_EQ(out, (T {sig / (10U * unit) + (up ? 1U : 0U), -40 + 19 - detail::precision_v<T>}));
+                }
+            }
+        }
+        T out {};
+        BOOST_TEST(!detail::fx_try_round_mode(p18 + w - 1U, -40, false, w, out));
+        BOOST_TEST(detail::fx_try_round_mode(p18 + w + 3U, -40, false, w, out));
+    }
+    fesetround(rounding_mode::fe_dec_to_nearest);
+}
+
 // fx_round takes a sig that truncates an inexact value, so the rest of a digit string is never exactly zero or a half
 template <typename T>
 void test_round(const rounding_mode mode, const uint128_t& q, const int digits, const unsigned rest_case, const bool neg)
@@ -754,6 +836,9 @@ int main()
     test_words<5>();
     test_near_boundary();
     test_near_rounding();
+    test_near_boundary_mode();
+    test_try_round_mode<decimal32_t>();
+    test_try_round_mode<decimal64_t>();
     test_round_all<decimal32_t>();
     test_round_all<decimal64_t>();
     test_round_all<decimal128_t>();
