@@ -15,6 +15,7 @@
 #include <boost/decimal/decimal_fast128_t.hpp>
 #include <boost/decimal/iostream.hpp>
 #include <boost/decimal/cmath.hpp>
+#include <boost/decimal/literals.hpp>
 #include <boost/decimal/bid_conversion.hpp>
 
 #if defined(__clang__)
@@ -45,6 +46,8 @@
 #include <cmath>
 #include <array>
 #include <initializer_list>
+#include <type_traits>
+#include <utility>
 
 #if !defined(BOOST_DECIMAL_REDUCE_TEST_DEPTH) && !defined(_WIN32)
 static constexpr auto N = static_cast<std::size_t>(128); // Number of trials
@@ -1402,6 +1405,125 @@ void test_nexttoward()
     BOOST_TEST_EQ(nexttoward(Dec(0), -1), -std::numeric_limits<Dec>::denorm_min());
 }
 
+template <typename T, typename U, typename = void>
+struct has_nexttoward : std::false_type {};
+
+template <typename T, typename U>
+struct has_nexttoward<T, U, decltype(void(nexttoward(std::declval<T>(), std::declval<U>())))> : std::true_type {};
+
+// A decimal direction is exact, as the _Decimal128 direction of nexttowardd32 in C23
+template <typename Dec>
+void test_nexttoward_decimal()
+{
+    static_assert(has_nexttoward<Dec, decimal128_t>::value && has_nexttoward<Dec, decimal_fast128_t>::value,
+                  "a 128-bit direction is accepted");
+    static_assert(!has_nexttoward<Dec, decimal32_t>::value && !has_nexttoward<Dec, decimal_fast32_t>::value,
+                  "a 32-bit direction is rejected");
+    static_assert(!has_nexttoward<Dec, decimal64_t>::value && !has_nexttoward<Dec, decimal_fast64_t>::value,
+                  "a 64-bit direction is rejected");
+
+    using namespace boost::decimal::literals;
+    using lim = std::numeric_limits<Dec>;
+
+    const Dec one {1};
+    const Dec up {one + lim::epsilon()};
+    const Dec down {one - lim::epsilon() / 10};
+    static_assert(std::is_same<decltype(nexttoward(one, 2_DL)), Dec>::value, "result has the type of the value");
+    static_assert(std::is_same<decltype(nexttoward(one, 2_DLF)), Dec>::value, "result has the type of the value");
+    static_assert(noexcept(nexttoward(one, decimal128_t{})), "noexcept");
+    static_assert(noexcept(nexttoward(one, decimal_fast128_t{})), "noexcept");
+
+    BOOST_TEST_EQ(nexttoward(one, "1.000000000000000000000000000000001"_DL), up);
+    BOOST_TEST_EQ(nexttoward(one, "0.9999999999999999999999999999999999"_DL), down);
+    BOOST_TEST_EQ(nexttoward(-one, "-1.000000000000000000000000000000001"_DL), -up);
+    BOOST_TEST_EQ(nexttoward(-one, "-0.9999999999999999999999999999999999"_DL), -down);
+    BOOST_TEST_EQ(nexttoward(one, 2_DLF), up);
+    BOOST_TEST_EQ(nexttoward(one, 1_DL), one);
+    BOOST_TEST(to_bid(nexttoward(one, "1.0"_DL)) == to_bid(Dec(10, -1)));
+    BOOST_TEST(signbit(nexttoward(Dec(0), -0_DL)));
+    BOOST_TEST(!signbit(nexttoward(-Dec(0), 0_DL)));
+    BOOST_TEST_EQ(nexttoward(Dec(0), 1_DL), lim::denorm_min());
+    BOOST_TEST_EQ(nexttoward(-Dec(0), -1_DL), -lim::denorm_min());
+    BOOST_TEST_EQ(nexttoward(Dec(0), -1_DL), -lim::denorm_min());
+    BOOST_TEST_EQ(nexttoward(-Dec(0), 1_DLF), lim::denorm_min());
+
+    // A direction too small for Dec still decides the step
+    BOOST_TEST_EQ(nexttoward(Dec(0), std::numeric_limits<decimal128_t>::denorm_min()), lim::denorm_min());
+    BOOST_TEST_EQ(nexttoward(lim::denorm_min(), std::numeric_limits<decimal128_t>::denorm_min()),
+                  (std::is_same<Dec, decimal128_t>::value ? lim::denorm_min() : Dec(0)));
+
+    BOOST_TEST_EQ(nexttoward(lim::denorm_min(), -1_DLF), Dec(0));
+    BOOST_TEST(!signbit(nexttoward(lim::denorm_min(), -1_DL)));
+    BOOST_TEST(signbit(nexttoward(-lim::denorm_min(), 1_DL)));
+    BOOST_TEST_EQ(nexttoward(one, 0_DLF), down);
+    BOOST_TEST_EQ(nexttoward(one, 1_DLF), one);
+
+    // Below the smallest normal value is the largest subnormal value, or zero for a fast type
+    const Dec below_min {(lim::min)() - lim::denorm_min()};
+    BOOST_TEST_EQ(nexttoward((lim::min)(), 0_DL), below_min);
+    BOOST_TEST_EQ(nexttoward(-(lim::min)(), 0_DLF), -below_min);
+    BOOST_TEST_EQ(nexttoward(below_min, 1_DL), (lim::min)());
+
+    static_assert(nexttoward(Dec(1), 2_DL) == Dec(1) + lim::epsilon(), "constexpr in C++14");
+    static_assert(nexttoward(Dec(1), 1_DLF) == Dec(1), "constexpr in C++14");
+    static_assert(nexttoward(Dec(0), 1_DL) == lim::denorm_min(), "constexpr in C++14");
+}
+
+// Infinities, NaNs and the largest finite value
+template <typename Dec>
+void test_nexttoward_decimal_special()
+{
+    using namespace boost::decimal::literals;
+    using lim = std::numeric_limits<Dec>;
+
+    const Dec one {1};
+    const Dec down {one - lim::epsilon() / 10};
+
+    BOOST_TEST_EQ(nexttoward(lim::infinity(), 1_DL), (lim::max)());
+    BOOST_TEST_EQ(nexttoward(-lim::infinity(), 1_DL), -(lim::max)());
+    BOOST_TEST_EQ(nexttoward(lim::infinity(), std::numeric_limits<decimal128_t>::infinity()), lim::infinity());
+    BOOST_TEST_EQ(nexttoward(-lim::infinity(), -std::numeric_limits<decimal_fast128_t>::infinity()), -lim::infinity());
+    BOOST_TEST_EQ(nexttoward(lim::infinity(), -std::numeric_limits<decimal128_t>::infinity()), (lim::max)());
+    BOOST_TEST_EQ(nexttoward(one, -std::numeric_limits<decimal_fast128_t>::infinity()), down);
+    BOOST_TEST(isinf(nexttoward((lim::max)(), std::numeric_limits<decimal128_t>::infinity())));
+    BOOST_TEST(isnan(nexttoward(lim::infinity(), std::numeric_limits<decimal128_t>::quiet_NaN())));
+    BOOST_TEST(isnan(nexttoward(lim::quiet_NaN(), 1_DL)));
+    BOOST_TEST(issignaling(nexttoward(lim::signaling_NaN(), std::numeric_limits<decimal128_t>::quiet_NaN())));
+    BOOST_TEST(signbit(nexttoward(-lim::quiet_NaN(), 1_DLF)));
+    BOOST_TEST(issignaling(nexttoward(one, std::numeric_limits<decimal128_t>::signaling_NaN())));
+    BOOST_TEST(issignaling(nexttoward(one, std::numeric_limits<decimal_fast128_t>::signaling_NaN())));
+    BOOST_TEST(isnan(nexttoward(one, std::numeric_limits<decimal128_t>::quiet_NaN())));
+    BOOST_TEST(signbit(nexttoward(one, -std::numeric_limits<decimal_fast128_t>::quiet_NaN())));
+
+    // Above the largest finite value of the narrower types, the step still goes up
+    BOOST_TEST_EQ(nexttoward((lim::max)(), (std::numeric_limits<decimal128_t>::max)()),
+                  lim::digits10 == std::numeric_limits<decimal128_t>::digits10 ? (lim::max)() : lim::infinity());
+
+    static_assert(nexttoward(lim::infinity(), 1_DL) == (lim::max)(), "constexpr in C++14");
+    static_assert(isnan(nexttoward(Dec(1), std::numeric_limits<decimal128_t>::quiet_NaN())), "constexpr in C++14");
+}
+
+void test_nexttoward_decimal128()
+{
+    using namespace boost::decimal::literals;
+    using lim = std::numeric_limits<decimal128_t>;
+
+    static_assert(!has_nexttoward<double, decimal128_t>::value && !has_nexttoward<int, decimal128_t>::value,
+                  "a value that is not decimal is rejected");
+
+    // A value too small for the direction type still decides the step
+    BOOST_TEST_EQ(nexttoward(lim::denorm_min() * 2, 0_DLF), lim::denorm_min());
+
+    // A NaN that has the result type keeps its payload
+    const decimal128_t nan_value {nand128("123")};
+    BOOST_TEST(to_bid(nan_value) != to_bid(lim::quiet_NaN()));
+    BOOST_TEST(to_bid(nexttoward(nan_value, 1_DL)) == to_bid(nan_value));
+    BOOST_TEST(to_bid(nexttoward(1_DL, nan_value)) == to_bid(nan_value));
+
+    // A NaN of another type loses its payload
+    BOOST_TEST(to_bid(nexttoward(1_DF, nan_value)) == to_bid(std::numeric_limits<decimal32_t>::quiet_NaN()));
+}
+
 template <typename T>
 void test_pow()
 {
@@ -1847,6 +1969,20 @@ int main()
     test_nexttoward<decimal64_t>();
     test_nexttoward<decimal_fast64_t>();
     #endif
+
+    test_nexttoward_decimal<decimal32_t>();
+    test_nexttoward_decimal_special<decimal32_t>();
+    test_nexttoward_decimal<decimal_fast32_t>();
+    test_nexttoward_decimal_special<decimal_fast32_t>();
+    test_nexttoward_decimal<decimal64_t>();
+    test_nexttoward_decimal_special<decimal64_t>();
+    test_nexttoward_decimal<decimal_fast64_t>();
+    test_nexttoward_decimal_special<decimal_fast64_t>();
+    test_nexttoward_decimal<decimal128_t>();
+    test_nexttoward_decimal_special<decimal128_t>();
+    test_nexttoward_decimal<decimal_fast128_t>();
+    test_nexttoward_decimal_special<decimal_fast128_t>();
+    test_nexttoward_decimal128();
 
     test_pow<decimal32_t>();
     test_pow<decimal_fast32_t>();
