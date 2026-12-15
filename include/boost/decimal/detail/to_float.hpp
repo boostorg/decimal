@@ -22,11 +22,6 @@
 namespace boost {
 namespace decimal {
 
-// Duplicated branches when on a machine with 64 bit long doubles
-#if defined(__GNUC__) && __GNUC__ >= 6
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wduplicated-branches"
-#endif
 #ifdef _MSC_VER
 #  pragma warning(push)
 #  pragma warning(disable : 4127)
@@ -59,37 +54,39 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(Decimal val) noexcept
     // The casts to result are redundant, but in pre C++17 modes MSVC warns about implicit conversions
     TargetType result {};
 
-    auto sig {val.full_significand()};
+    const auto sig {val.full_significand()};
     auto exp {val.biased_exponent()};
-    std::uint64_t new_sig {};
 
-    BOOST_DECIMAL_IF_CONSTEXPR (std::numeric_limits<typename Decimal::significand_type>::digits10 > std::numeric_limits<std::uint64_t>::digits10)
+    BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<TargetType, double>::value ||
+                                (std::is_same<TargetType, long double>::value && BOOST_DECIMAL_LDBL_BITS == 64))
     {
-        new_sig = detail::shrink_significand<std::uint64_t>(sig, exp);
+        result = static_cast<TargetType>(detail::fast_float::compute_float64(exp, sig, val.isneg(), success));
     }
     else
     {
-        new_sig = static_cast<std::uint64_t>(sig);
-    }
+        std::uint64_t new_sig {};
+        BOOST_DECIMAL_IF_CONSTEXPR (std::numeric_limits<typename Decimal::significand_type>::digits10 > std::numeric_limits<std::uint64_t>::digits10)
+        {
+            new_sig = detail::shrink_significand<std::uint64_t>(sig, exp);
+        }
+        else
+        {
+            new_sig = static_cast<std::uint64_t>(sig);
+        }
 
-    BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<TargetType, float>::value)
-    {
-        result = static_cast<TargetType>(detail::fast_float::compute_float32(exp, new_sig, val.isneg(), success));
-    }
-    else BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<TargetType, double>::value)
-    {
-        result = static_cast<TargetType>(detail::fast_float::compute_float64(exp, new_sig, val.isneg(), success));
-    }
-    else BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<TargetType, long double>::value)
-    {
-        #if BOOST_DECIMAL_LDBL_BITS == 64
-        result = static_cast<TargetType>(detail::fast_float::compute_float64(exp, new_sig, val.isneg(), success));
-        #elif BOOST_DECIMAL_LDBL_BITS == 80
-        result = static_cast<TargetType>(detail::fast_float::compute_float80_128(exp, new_sig, val.isneg(), success));
-        #else
-        static_cast<void>(new_sig);
-        result = static_cast<TargetType>(detail::fast_float::compute_float80_128(exp, sig, val.isneg(), success));
-        #endif
+        BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<TargetType, float>::value)
+        {
+            result = static_cast<TargetType>(detail::fast_float::compute_float32(exp, new_sig, val.isneg(), success));
+        }
+        else BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<TargetType, long double>::value)
+        {
+            #if BOOST_DECIMAL_LDBL_BITS == 80
+            result = static_cast<TargetType>(detail::fast_float::compute_float80_128(exp, new_sig, val.isneg(), success));
+            #else
+            static_cast<void>(new_sig);
+            result = static_cast<TargetType>(detail::fast_float::compute_float80_128(exp, sig, val.isneg(), success));
+            #endif
+        }
     }
 
     if (BOOST_DECIMAL_UNLIKELY(!success))
@@ -101,9 +98,6 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(Decimal val) noexcept
     return result;
 }
 
-#if defined(__GNUC__) && __GNUC__ >= 6
-#  pragma GCC diagnostic pop
-#endif
 #ifdef _MSC_VER
 #  pragma warning(pop)
 #endif

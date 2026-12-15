@@ -9,6 +9,8 @@
 #include <boost/decimal/detail/fast_float/significand_tables.hpp>
 #include <boost/decimal/detail/config.hpp>
 #include <boost/decimal/detail/bit_cast.hpp>
+#include <boost/decimal/detail/big_uint.hpp>
+#include <boost/decimal/detail/shrink_significand.hpp>
 #include <boost/decimal/detail/countl.hpp>
 #include "../int128.hpp"
 
@@ -34,15 +36,97 @@ constexpr auto umul128(const std::uint64_t x, const std::uint64_t y) noexcept
     return static_cast<int128::uint128_t>(x) * y;
 }
 
-// Attempts to compute i * 10^(power) exactly; and if "negative" is true, negate the result.
-// 
-// This function will only work in some cases, when it does not work, success is
-// set to false. This should work *most of the time* (like 99% of the time).
-// We assume that power is in the [-325, 308] interval.
+// Round coefficient * 10^power once, including when the result is subnormal.
+BOOST_DECIMAL_CXX20_CONSTEXPR auto exact_float64(const int128::uint128_t coefficient, const std::int64_t power,
+                                                 const bool negative) noexcept -> double
+{
+    if (coefficient == 0U || power < -363)
+    {
+        return negative ? -0.0 : 0.0;
+    }
+    if (power > 308)
+    {
+        return negative ? -HUGE_VAL : HUGE_VAL;
+    }
+
+    big_uint value {coefficient};
+    int binary_power {static_cast<int>(power)};
+    bool sticky {};
+    const int fives {binary_power < 0 ? -binary_power : binary_power};
+    if (power < 0)
+    {
+        // Shift before dividing by 5^k to retain at least 54 quotient bits.
+        // log2(5) < 7/3, so even the largest intermediate fits in 36 limbs.
+        const int shift {55 + (7 * fives + 2) / 3 - value.bit_length()};
+        if (shift > 0)
+        {
+            value.shift_left(shift);
+            binary_power -= shift;
+        }
+    }
+    int remaining {fives};
+    constexpr std::uint32_t pow5_13 {UINT32_C(1220703125)};
+    for (; remaining >= 13; remaining -= 13)
+    {
+        if (power < 0)
+        {
+            sticky = value.divide(pow5_13) != 0U || sticky;
+        }
+        else
+        {
+            value.multiply(pow5_13);
+        }
+    }
+    std::uint32_t factor {1U};
+    for (int i {}; i < remaining; ++i)
+    {
+        factor *= 5U;
+    }
+    if (power < 0)
+    {
+        sticky = value.divide(factor) != 0U || sticky;
+    }
+    else
+    {
+        value.multiply(factor);
+    }
+
+    // The normal significand has 53 bits; subnormals have a fixed quantum of 2^-1074.
+    const int normal_shift {value.bit_length() - 53};
+    const int subnormal_shift {-1074 - binary_power};
+    const int shift {normal_shift > subnormal_shift ? normal_shift : subnormal_shift};
+    binary_power += shift;
+    std::uint64_t significand {};
+    if (shift > 0)
+    {
+        sticky = value.shift_right(shift - 1) || sticky;
+        const auto guarded {static_cast<std::uint64_t>(value.to_uint128())};
+        significand = guarded >> 1U;
+        if ((guarded & 1U) != 0U && (sticky || (significand & 1U) != 0U))
+        {
+            ++significand;
+        }
+    }
+    else
+    {
+        value.shift_left(-shift);
+        significand = static_cast<std::uint64_t>(value.to_uint128());
+    }
+    if (binary_power > 971)
+    {
+        return negative ? -HUGE_VAL : HUGE_VAL;
+    }
+    // Addition carries a rounded significand into the next binade, including infinity.
+    const auto bits {significand + (static_cast<std::uint64_t>(binary_power + 1074) << 52U)};
+    return bit_cast<double>(bits | (static_cast<std::uint64_t>(negative) << 63U));
+}
+
 BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(std::int64_t power, std::uint64_t i, bool negative, bool& success) noexcept -> double
 {
     constexpr auto smallest_power = -325;
     constexpr auto largest_power = 308;
+
+    success = true;
 
     // We start with a fast path
     // It was described in Clinger WD. 
@@ -79,7 +163,6 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(std::int64_t power, std::uint
             d = -d;
         }
 
-        success = true;
         return d;
     }
 
@@ -101,9 +184,9 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(std::int64_t power, std::uint
     // http://www.exploringbinary.com/fast-path-decimal-to-floating-point-conversion/
     // also used in RapidJSON: https://rapidjson.org/strtod_8h_source.html
 
-    if (i == 0 || power < smallest_power)
+    if (power < smallest_power || i == 0)
     {
-        return negative ? -0.0 : 0.0;
+        return exact_float64(i, power, negative);
     }
     else if (power > largest_power)
     {
@@ -119,55 +202,18 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(std::int64_t power, std::uint
     int leading_zeros = countl_zero(i);
     #endif
 
-    i <<= static_cast<std::uint64_t>(leading_zeros);
+    const auto normalized {i << static_cast<unsigned>(leading_zeros)};
+    const auto product {umul128(normalized, factor_significand)};
+    auto high {product.high};
+    auto low {product.low};
 
-    auto product = umul128(i, factor_significand);
-    std::uint64_t low = product.low;
-    std::uint64_t high = product.high;
-
-    // We know that upper has at most one leading zero because
-    // both i and  factor_mantissa have a leading one. This means
-    // that the result is at least as large as ((1<<63)*(1<<63))/(1<<64).
-    // 
-    // As long as the first 9 bits of "upper" are not "1", then we
-    // know that we have an exact computed value for the leading
-    // 55 bits because any imprecision would play out as a +1, in the worst case.
-    // Having 55 bits is necessary because we need 53 bits for the mantissa,
-    // but we have to have one rounding bit and, we can waste a bit if the most 
-    // significant bit of the product is zero.
-    // 
-    // We expect this next branch to be rarely taken (say 1% of the time).
-    // When (upper & 0x1FF) == 0x1FF, it can be common for
-    // lower + i < lower to be true (proba. much higher than 1%).
-    if (BOOST_DECIMAL_UNLIKELY((high & 0x1FF) == 0x1FF) && (low + i < low))
+    // Refine the high word if the omitted part of the cached power could carry
+    // into the bits used for rounding.
+    if ((high & 0x1FFU) == 0x1FFU && low + normalized < low)
     {
-        const std::uint64_t factor_significand_low = significand_128[power - smallest_power];
-        product = umul128(i, factor_significand_low);
-        //const std::uint64_t product_low = product.low;
-        const std::uint64_t product_middle2 = product.high;
-        const std::uint64_t product_middle1 = low;
-        std::uint64_t product_high = high;
-        const std::uint64_t product_middle = product_middle1 + product_middle2;
-
-        if (product_middle < product_middle1)
-        {
-            product_high++;
-        }
-
-        // Commented out because possibly unneeded
-        // See: https://arxiv.org/pdf/2212.06644.pdf
-        /*
-        // we want to check whether mantissa *i + i would affect our result
-        // This does happen, e.g. with 7.3177701707893310e+15
-        if (((product_middle + 1 == 0) && ((product_high & 0x1FF) == 0x1FF) && (product_low + i < product_low))) 
-        {
-            success = false;
-            return 0;
-        }
-        */
-
-        low = product_middle;
-        high = product_high;
+        const auto extra {umul128(normalized, significand_128[power - smallest_power])};
+        low += extra.high;
+        high += static_cast<std::uint64_t>(low < extra.high);
     }
 
     // The final significand should be 53 bits with a leading 1
@@ -175,6 +221,15 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(std::int64_t power, std::uint
     const std::uint64_t upper_bit = high >> 63;
     std::uint64_t significand = high >> (upper_bit + 9);
     leading_zeros += static_cast<int>(1 ^ upper_bit);
+
+    // A truncated product on a midpoint (or just below it with a possible
+    // carry) needs the original coefficient to distinguish a tie from a round-up.
+    const auto half {UINT64_C(1) << (upper_bit + 9)};
+    const auto remainder {high & (2 * half - 1)};
+    if ((remainder == half && low == 0U) || (remainder == half - 1 && low + normalized < low))
+    {
+        return exact_float64(i, power, negative);
+    }
 
     significand += significand & 1;
     significand >>= 1;
@@ -189,20 +244,33 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(std::int64_t power, std::uint
     significand &= ~(UINT64_C(1) << 52);
     const auto real_exponent = static_cast<std::uint64_t>(exponent - leading_zeros);
 
-    // We have to check that real_exponent is in range, otherwise fail
+    // Subnormals need a different rounding position.
     if (BOOST_DECIMAL_UNLIKELY((real_exponent < 1) || (real_exponent > 2046)))
     {
-        success = false;
-        return 0;
+        return exact_float64(i, power, negative);
     }
 
     significand |= real_exponent << 52;
     significand |= ((static_cast<std::uint64_t>(negative) << 63));
 
-    const auto d = bit_cast<double>(significand);
+    return bit_cast<double>(significand);
+}
 
-    success = true;
-    return d;
+BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_float64(const std::int64_t power, const int128::uint128_t coefficient,
+                                                   const bool negative, bool& success) noexcept -> double
+{
+    if (coefficient.high == 0U)
+    {
+        return compute_float64(power, coefficient.low, negative, success);
+    }
+
+    // The two adjacent shortened coefficients bound the input. When both round to
+    // the same double, the omitted digits cannot affect the result.
+    auto short_power {power};
+    const auto lower {shrink_significand<std::uint64_t>(coefficient, short_power)};
+    const auto lo {compute_float64(short_power, lower, negative, success)};
+    const auto hi {compute_float64(short_power, lower + 1U, negative, success)};
+    return bit_cast<std::uint64_t>(lo) == bit_cast<std::uint64_t>(hi) ? lo : exact_float64(coefficient, power, negative);
 }
 
 } // namespace fast_float
