@@ -35,6 +35,9 @@ void test_nearest()
     BOOST_TEST_EQ(exp2(-1300_DD), 4.581478e-392_DD);
     BOOST_TEST_EQ(exp2(1e-30_DD), 1_DD);
     BOOST_TEST_EQ(exp2(-1e-30_DD), 1_DD);
+    // An argument found to put the result next to a rounding boundary, closer than three words tell apart: the
+    // logarithm of the boundary in five words gives the side
+    BOOST_TEST_EQ(exp2("1.750000000010000093233379657550900"_DL), "3.363585661038172988669513442662676"_DL);
 
     #ifndef BOOST_DECIMAL_FAST_MATH
     BOOST_TEST_EQ(exp2(2000_DD), std::numeric_limits<decimal64_t>::infinity());
@@ -57,6 +60,9 @@ void test_directed()
     BOOST_TEST_EQ(exp2(1e-390_DD), 1.000000000000001_DD);
     BOOST_TEST_EQ(exp2(0.5_DF), 1.414214_DF);
     BOOST_TEST_EQ(exp2(-2000_DD), std::numeric_limits<decimal64_t>::denorm_min());
+    // Arguments found to put the result next to a representable value, closer than three words tell apart
+    BOOST_TEST_EQ(exp2("1.750000000010000117182474789576564"_DL), "3.363585661038173044505868803865109"_DL);
+    BOOST_TEST_EQ(exp2("-1.749999999989999905230240292798190"_DL), "0.2973017787527410251061200519767320"_DL);
 
     fesetround(rounding_mode::fe_dec_downward);
     BOOST_TEST_EQ(exp2(-4_DD), 0.0625_DD);
@@ -64,6 +70,8 @@ void test_directed()
     BOOST_TEST_EQ(exp2(-1e-390_DD), 0.9999999999999999_DD);
     BOOST_TEST_EQ(exp2(0.5_DF), 1.414213_DF);
     BOOST_TEST_EQ(exp2(2000_DD), (std::numeric_limits<decimal64_t>::max)());
+    BOOST_TEST_EQ(exp2("1.750000000010000117182474789576564"_DL), "3.363585661038173044505868803865108"_DL);
+    BOOST_TEST_EQ(exp2("-1.749999999989999905230240292798190"_DL), "0.2973017787527410251061200519767319"_DL);
 
     fesetround(rounding_mode::fe_dec_to_nearest);
     #endif

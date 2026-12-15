@@ -59,7 +59,7 @@ The valid values are:
 | 2 | `decimal32_t` and `decimal64_t` (or fast equivalents) functions are evaluated with the precision and range of `decimal128_t` internally, and returned as the original type.
 |===
 
-The evaluation method applies to most elementary and special functions of `<cmath>`, such as `exp`, `sqrt` and `tgamma`, but not to the arithmetic operators, `fma` or `ldexp`.
+The evaluation method applies to most elementary and special functions of `<cmath>`, such as `exp`, `sqrt` and `tgamma`, but not to the arithmetic operators, `fma`, `ldexp` or `pow`.
 With a wider evaluation type, the result can round two times.
 
 To use the functionality you must `#define BOOST_DECIMAL_DEC_EVAL_METHOD` to the value you want before you `#include <boost/decimal.hpp>`, or any Boost.Decimal header if you are not using the convenience header.

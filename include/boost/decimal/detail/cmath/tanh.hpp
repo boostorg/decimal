@@ -153,6 +153,18 @@ constexpr auto tanh_precise_try(const boost::int128::uint128_t& sig, const int e
     return true;
 }
 
+// Whether tanh(|x|) >= b * 10^-38 for |x| = sig * 10^-k with the integer part whole and a rounding boundary b below
+// 10^38: 2|x| >= ln((10^38 + b) / (10^38 - b)), as the difference of two logarithms in five words. b and 10^38 are
+// multiples of 4, and (10^38 + b) / 4 is below 2^127.
+BOOST_DECIMAL_NO_INLINE constexpr auto tanh_reaches(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const boost::int128::uint128_t& b) noexcept -> bool
+{
+    const auto one {pow10(static_cast<boost::int128::uint128_t>(38))};
+    const auto x {exp_wide_arg(sig, k, whole)};
+    const auto l {fx_wide_add(log_detail::log_wide_of<5>((one + b) >> 2U, 0, log_detail::log_base::e),
+                              log_detail::log_wide_of<5>((one - b) >> 2U, 0, log_detail::log_base::e), true)};
+    return exp_wide_reaches(fx_wide_add(x, x), false, l);
+}
+
 // tanh(|x|) for a finite x != 0, rounded once in the current mode with the sign neg
 template <typename T>
 constexpr auto tanh_fixed(const T x, const bool neg) noexcept -> T
@@ -272,7 +284,19 @@ constexpr auto tanh_fixed(const T x, const bool neg) noexcept -> T
     {
         return just_below_one<T, digits_type>(scale10, neg);
     }
-    return fx_round<T>(static_cast<digits_type>(fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10 + 1)), q)), -scale10 - 1, neg);
+    std::uint64_t rest {};
+    const auto d {fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10 + 1)), q, rest)};
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 3))
+    {
+        // Next to a rounding boundary b, the digits are b where |x| >= atanh(b) in five words, else b - 1
+        int e10 {-scale10 - 1};
+        boost::int128::uint128_t b {};
+        if (exp_next_to_boundary(d, rest, e10, b))
+        {
+            return fx_round<T>(static_cast<digits_type>(tanh_reaches(sig, k, whole, b) ? b : b - 1U), e10, neg);
+        }
+    }
+    return fx_round<T>(static_cast<digits_type>(d), -scale10 - 1, neg);
 }
 
 } // namespace exp_detail

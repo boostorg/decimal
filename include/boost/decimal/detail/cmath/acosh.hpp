@@ -68,7 +68,7 @@ constexpr auto acosh_fixed(const T x) noexcept -> T
         }
         if (w * 32768U < one)
         {
-            return fx_near_one_round<T>(w, e);
+            return fx_near_one_round<T, true>(w, e);
         }
     }
 
@@ -97,6 +97,15 @@ constexpr auto acosh_fixed(const T x) noexcept -> T
             {
                 return r;
             }
+        }
+    }
+    BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words == 1))
+    {
+        // The same first try as in asinh, for x >= 1.1
+        T r {};
+        if (decimal_at_least(sig, e, p, 11U, 1) && fx_wide_try_round(log_root_sum<1, true, 1>(sig, p, n10), false, r, 29U))
+        {
+            return r;
         }
     }
     // The last value, which acosh_fixed rounds with no check, takes the words of log_fixed
