@@ -14,6 +14,7 @@
 #include <boost/decimal/detail/remove_trailing_zeros.hpp>
 #include <boost/decimal/detail/cmath/log.hpp>
 #include <boost/decimal/detail/cmath/impl/exp_impl.hpp>
+#include <boost/decimal/detail/cmath/impl/raw_coefficient.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
 #include <algorithm>
@@ -1291,11 +1292,16 @@ constexpr auto pow_fixed(const T x, const Sig sy, const int ey, const bool neg_y
     return pow_trimmed(x, static_cast<boost::int128::uint128_t>(ty.trimmed_number), ey + static_cast<int>(ty.number_of_removed_zeros), neg_y);
 }
 
-// True for an odd integer y != 0
+// True for an odd integer y != 0. A coefficient of p + 1 digits from raw bits does not end in 0.
 template <typename T>
 constexpr auto pow_odd(const T y) noexcept -> bool
 {
     int e {};
+    boost::int128::uint128_t raw {};
+    if (raw_coefficient(y, raw, e))
+    {
+        return e == 0 && (raw.low & 1U) != 0U;
+    }
     const auto ty {pow_trim(frexp10(y, &e))};
     return e + static_cast<int>(ty.number_of_removed_zeros) == 0 && (ty.trimmed_number & 1U) != 0U;
 }
@@ -1434,9 +1440,19 @@ constexpr auto pow(const T x, const T a) noexcept
     else if ((fpc_x == FP_NORMAL || fpc_x == FP_SUBNORMAL) && (fpc_a == FP_NORMAL || fpc_a == FP_SUBNORMAL))
     {
         int e_a {};
-        const auto sig_a {frexp10(a, &e_a)};
+        if (BOOST_DECIMAL_UNLIKELY(detail::raw_inexact(a)))
+        {
+            // frexp10 rounds a coefficient of p + 1 digits from raw bits, which can make an integer of a
+            boost::int128::uint128_t raw_a {};
+            detail::raw_coefficient(a, raw_a, e_a);
+            result = detail::pow_detail::pow_fixed(x, raw_a, e_a, signbit(a));
+        }
+        else
+        {
+            const auto sig_a {frexp10(a, &e_a)};
 
-        result = detail::pow_detail::pow_fixed(x, sig_a, e_a, signbit(a));
+            result = detail::pow_detail::pow_fixed(x, sig_a, e_a, signbit(a));
+        }
     }
     else if ((fpc_x == FP_ZERO || fpc_x == FP_INFINITE) && (fpc_a == FP_NORMAL || fpc_a == FP_SUBNORMAL))
     {

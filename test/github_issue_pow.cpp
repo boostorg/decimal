@@ -274,8 +274,31 @@ void test_snan()
     #endif
 }
 
+// Raw bits can store a coefficient of p + 1 digits. y is next above 1, so no integer, and n = y * 10^p is an odd integer.
+template <typename T>
+void test_raw_coefficient(const T y, const T n)
+{
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    const T inf {std::numeric_limits<T>::infinity()};
+    BOOST_TEST(isnan(pow(T {-1}, y)));
+    BOOST_TEST(isnan(pow(T {-2}, -y)));
+    BOOST_TEST(pow(-T {0}, y) == T {0} && !signbit(pow(-T {0}, y)));
+    BOOST_TEST_EQ(pow(-T {0}, -y), inf);
+    BOOST_TEST_EQ(pow(-inf, y), inf);
+    BOOST_TEST_EQ(pow(T {-1}, n), T {-1});
+    BOOST_TEST_EQ(pow(-inf, n), -inf);
+    #else
+    static_cast<void>(y);
+    static_cast<void>(n);
+    #endif
+}
+
 int main()
 {
+    test_raw_coefficient(from_bits(UINT32_C(0x6BD89681)), from_bits(UINT32_C(0x6CB89681)));
+    test_raw_coefficient(from_bits(UINT64_C(0x6BF386F26FC10001)), from_bits(UINT64_C(0x6C7386F26FC10001)));
+    test_raw_coefficient(from_bits(boost::int128::uint128_t {UINT64_C(0x2FFDED09BEAD87C0), UINT64_C(0x378D8E6400000001)}),
+                         from_bits(boost::int128::uint128_t {UINT64_C(0x3041ED09BEAD87C0), UINT64_C(0x378D8E6400000001)}));
     test_nearest();
     test_short_power<decimal32_t>();
     test_short_power<decimal64_t>();
