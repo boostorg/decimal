@@ -13,6 +13,7 @@
 #include <boost/decimal/detail/cmath/fpclassify.hpp>
 #include <boost/decimal/detail/cmath/fabs.hpp>
 #include <boost/decimal/detail/cmath/atan.hpp>
+#include <boost/decimal/detail/cmath/impl/raw_coefficient.hpp>
 #include <boost/decimal/detail/u256.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
@@ -197,10 +198,11 @@ constexpr auto asin_fixed(const T x) noexcept -> T
         return fx_round_next_to_x<T>(sig, e, neg, true);
     }
 
-    // |x| >= 1 and infinity have e + p > 0: asin(+-1) = +-pi/2, and NaN above
+    // |x| >= 1 and infinity have e + p > 0: asin(+-1) = +-pi/2, and NaN above, also where x is 1 only after frexp10
+    // rounds a coefficient of p + 1 digits from raw bits
     if (e + p > 0)
     {
-        if (asin_is_one(sig, e, p))
+        if (asin_is_one(sig, e, p) && !raw_inexact(x))
         {
             return pi_quarters<T>(2, neg);
         }

@@ -124,8 +124,23 @@ void test_snan()
     #endif
 }
 
+// Raw bits can store a coefficient of p + 1 digits: asin and acos of such an x above 1 are NaN
+void test_raw_coefficient()
+{
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    const auto x32 {from_bits(UINT32_C(0x6BD89681))};
+    const auto x64 {from_bits(UINT64_C(0x6BF386F26FC10001))};
+    const auto x128 {from_bits(boost::int128::uint128_t {UINT64_C(0x2FFDED09BEAD87C0), UINT64_C(0x378D8E6400000001)})};
+    BOOST_TEST(isnan(asin(x32)) && isnan(asin(-x32)) && isnan(acos(x32)) && isnan(acos(-x32)));
+    BOOST_TEST(isnan(asin(x64)) && isnan(asin(-x64)) && isnan(acos(x64)) && isnan(acos(-x64)));
+    BOOST_TEST(isnan(asin(x128)) && isnan(asin(-x128)) && isnan(acos(x128)) && isnan(acos(-x128)));
+    BOOST_TEST_EQ(acos(from_bits(UINT32_C(0x6BD89680))), 0_DF);
+    #endif
+}
+
 int main()
 {
+    test_raw_coefficient();
     test_nearest();
     test_directed();
     test_snan<decimal32_t>();

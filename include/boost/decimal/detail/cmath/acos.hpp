@@ -37,10 +37,10 @@ constexpr auto acos_fixed(const T x) noexcept -> T
     const auto sig {static_cast<boost::int128::uint128_t>(frexp10(x, &e))};
     const bool neg {signbit(x)};
 
-    // |x| >= 1 and infinity have e + p > 0: acos(1) = 0, acos(-1) = pi, and NaN above
+    // |x| >= 1 and infinity have e + p > 0: acos(1) = 0, acos(-1) = pi, and NaN above, with raw bits as in asin
     if (sig != 0U && e + p > 0)
     {
-        if (asin_is_one(sig, e, p))
+        if (asin_is_one(sig, e, p) && !raw_inexact(x))
         {
             return neg ? pi_quarters<T>(4, false) : T {0};
         }
