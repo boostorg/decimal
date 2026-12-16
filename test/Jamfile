@@ -288,6 +288,7 @@ run test_float_conversion.cpp ;
 run test_fma.cpp ;
 run test_format.cpp ;
 run test_format_fmtlib.cpp ;
+run test_int128_format_octal_zero.cpp ;
 run-fail test_fprintf.cpp ;
 run test_frexp_ldexp.cpp ;
 # The tests set the evaluation method before the include, and the pch would hide it
