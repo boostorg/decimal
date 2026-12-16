@@ -67,9 +67,9 @@ auto extract_integer(std::basic_streambuf<charT, traits>* sb, const std::ios_bas
             return '\0';
         }
 
-        const auto wide {traits::to_char_type(next)};
-        const auto narrowed {static_cast<char>(wide)};
-        return traits::eq(static_cast<charT>(narrowed), wide) ? narrowed : '\0';
+        const auto as_char {traits::to_char_type(next)};
+        const auto narrowed {static_cast<char>(as_char)};
+        return traits::eq(static_cast<charT>(narrowed), as_char) ? narrowed : '\0';
     };
 
     int base {10};

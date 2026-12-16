@@ -61,6 +61,11 @@ void test_wide_extraction()
         in >> v;
         BOOST_TEST(in.fail());
         BOOST_TEST(v == static_cast<T>(0));
+
+        in.clear();
+        std::wstring rest;
+        in >> rest;
+        BOOST_TEST(rest == letters);
     }
 
     // Low byte 0x78 is 'x': a lookalike must not complete a hex prefix
@@ -118,6 +123,11 @@ void test_wide_sign()
         in >> v;
         BOOST_TEST(in.fail());
         BOOST_TEST(v == int128 {0});
+
+        in.clear();
+        std::wstring rest;
+        in >> rest;
+        BOOST_TEST(rest == cjk);
     }
     {
         std::wistringstream in {L"-77"};
