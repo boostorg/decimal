@@ -484,7 +484,7 @@ struct formatter<T>
             }
 
             // The buffer ends in a terminator, which is not part of the digits
-            const auto end = boost::int128::detail::mini_to_chars(buffer, abs_v, spec.base, spec.is_upper);
+            const auto end {boost::int128::detail::mini_to_chars(buffer, abs_v, spec.base, spec.is_upper)};
             s.assign(end, buffer + sizeof(buffer) - 1);
 
             if (spec.localized)
