@@ -2,10 +2,10 @@
 // Distributed under the Boost Software License, Version 1.0.
 // https://www.boost.org/LICENSE_1_0.txt
 //
-// The {fmt} parser accepts what the integer formatter of {fmt} accepts: the locale modifier L, a width
-// taken from an argument ({} and {n}) and the c presentation type. Where {fmt} agrees with std::format
-// the oracle is the same specification applied to unsigned long long and long long. {fmt} lets an out
-// of range c through and zero pads before the prefix with L, so those cases use literals.
+// The {fmt} parser follows the integer specification of the standard: the locale modifier L, a width
+// taken from an argument ({} and {n}) and the c presentation type. Where {fmt} agrees with
+// std::format the oracle is the same specification applied to unsigned long long and long long;
+// the known differences, such as c and the zeros of 0 with L, use literals and are documented.
 
 #ifdef __GNUC__
 #  pragma GCC diagnostic push
@@ -83,8 +83,8 @@ template <typename Wide, typename Narrow>
 void same_as_builtin(const std::locale& loc, const char* spec, const Narrow narrow_value)
 {
     const Wide wide_value {narrow_value};
-    const auto wide_text = vf(loc, spec, wide_value);
-    const auto narrow_text = vf(loc, spec, narrow_value);
+    const auto wide_text {vf(loc, spec, wide_value)};
+    const auto narrow_text {vf(loc, spec, narrow_value)};
 
     BOOST_TEST_EQ(std::string {spec} + " => " + wide_text, std::string {spec} + " => " + narrow_text);
 }
@@ -114,12 +114,12 @@ constexpr long long signed_values[] = {
 
 void test_locale_matches_builtin()
 {
-    const auto classic = std::locale::classic();
-    const auto groups3 = make_locale(',', "\3");
-    const auto groups12 = make_locale('.', "\1\2");
-    const auto no_groups = make_locale(',', "");
-    const auto capped = make_locale(',', std::string {"\2"} + static_cast<char>(CHAR_MAX));
-    const auto space_sep = make_locale(' ', "\3");
+    const auto classic {std::locale::classic()};
+    const auto groups3 {make_locale(',', "\3")};
+    const auto groups12 {make_locale('.', "\1\2")};
+    const auto no_groups {make_locale(',', "")};
+    const auto capped {make_locale(',', std::string {"\2"} + static_cast<char>(CHAR_MAX))};
+    const auto space_sep {make_locale(' ', "\3")};
 
     const std::locale locales[] = {classic, groups3, groups12, no_groups, capped, space_sep};
 
@@ -159,8 +159,8 @@ void test_locale_matches_builtin()
 
 void test_locale_values()
 {
-    const auto groups3 = make_locale(',', "\3");
-    const auto classic = std::locale::classic();
+    const auto groups3 {make_locale(',', "\3")};
+    const auto classic {std::locale::classic()};
 
     // The classic locale does not group
     const uint128 small {1234567U};
@@ -225,7 +225,7 @@ std::string vg(const char* spec, const Args&... args)
 // Without a locale argument L uses the global locale
 void test_global_locale()
 {
-    const auto previous = std::locale::global(make_locale(',', "\3"));
+    const auto previous {std::locale::global(make_locale(',', "\3"))};
 
     const uint128 value {1234567U};
     const int128 negative {-1234567};
@@ -322,7 +322,7 @@ void test_dynamic_width()
     BOOST_TEST(failed(vf("{:{}.{}}", value, width, 2)));
 
     // The dynamic width combines with L
-    const auto groups3 = make_locale(',', "\3");
+    const auto groups3 {make_locale(',', "\3")};
     BOOST_TEST_EQ(vf(groups3, "{:{}L}", uint128 {1234567U}, 12), std::string {"   1,234,567"});
     BOOST_TEST_EQ(vf(groups3, "{:0{}L}", uint128 {1234567U}, 12), std::string {"0001,234,567"});
 }
@@ -355,8 +355,9 @@ void test_char()
     BOOST_TEST_EQ(vf("{:3c}", uint128 {0U}).size(), std::size_t {3});
 
     // The largest and smallest char
-    BOOST_TEST_EQ(vf("{:c}", int128 {char_max}).size(), std::size_t {1});
-    BOOST_TEST_EQ(vf("{:c}", int128 {char_min}).size(), std::size_t {1});
+    BOOST_TEST_EQ(vf("{:c}", uint128 {static_cast<unsigned>(char_max)}), std::string(1, static_cast<char>(char_max)));
+    BOOST_TEST_EQ(vf("{:c}", int128 {char_max}), std::string(1, static_cast<char>(char_max)));
+    BOOST_TEST_EQ(vf("{:c}", int128 {char_min}), std::string(1, static_cast<char>(char_min)));
 
     // Values outside the range of char are a format error, whatever their low bits are
     BOOST_TEST_EQ(vf("{:c}", uint128 {static_cast<unsigned>(char_max) + 1U}), std::string {"format_error"});
