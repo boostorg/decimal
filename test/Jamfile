@@ -290,6 +290,8 @@ run test_format.cpp ;
 run test_format_fmtlib.cpp ;
 run test_int128_format_width_overflow.cpp ;
 run test_int128_fmt_format_width_overflow.cpp ;
+run test_int128_format_specs.cpp ;
+run test_int128_fmt_format_specs.cpp ;
 run-fail test_fprintf.cpp ;
 run test_frexp_ldexp.cpp ;
 # The tests set the evaluation method before the include, and the pch would hide it
@@ -316,6 +318,7 @@ compile-fail test_illegal_decimal128_implicit_conversions.cpp ;
 compile-fail test_illegal_fast_quantexp.cpp ;
 compile-fail test_illegal_fast_quantize.cpp ;
 compile-fail test_illegal_fast_samequantum.cpp ;
+compile-fail compile_tests/int128_format_dynamic_width_mixed_fail.cpp : [ requires cxx20_hdr_format ] ;
 run test_implicit_integral_conversion.cpp
   : : : <pch>off ;
 run test_inverse_trig_rounding.cpp ;
@@ -431,6 +434,10 @@ compile compile_tests/main_header.cpp
 compile compile_tests/fenv_compile.cpp
   : <pch>off ;
 compile compile_tests/format_compile.cpp
+  : <pch>off ;
+compile compile_tests/int128_format_specs_compile.cpp
+  : <pch>off ;
+compile compile_tests/int128_fmt_format_specs_compile.cpp
   : <pch>off ;
 compile compile_tests/fwd_compile.cpp
   : <pch>off ;
