@@ -4,8 +4,7 @@
 //
 // A wide character that does not narrow to char losslessly is never part of a number. Before the
 // fix operator>> cast each wchar_t to char, so a letter whose low byte is an ASCII digit, sign or
-// hex digit was read as that character. This copy of operator>> does not set failbit for text that
-// is not a number, so the checks here are on the value and on what stays in the stream.
+// hex digit was read as that character and the stream stayed good.
 
 #include <boost/decimal/detail/int128.hpp>
 #include <boost/core/lightweight_test.hpp>
@@ -24,13 +23,14 @@ std::wstring cyrillic_letters()
 template <typename T>
 void test_wide_extraction()
 {
-    // Three letters, no digit: nothing is read
+    // Three letters, no digit: failure, nothing is read and the value is zeroed
     {
         const auto letters {cyrillic_letters()};
         std::wistringstream in {letters};
         T v {static_cast<T>(7)};
         in >> v;
-        BOOST_TEST(!(v == static_cast<T>(123)));
+        BOOST_TEST(in.fail());
+        BOOST_TEST(v == static_cast<T>(0));
 
         in.clear();
         std::wstring rest;
@@ -59,12 +59,23 @@ void test_wide_extraction()
         in.flags(std::ios_base::hex);
         T v {static_cast<T>(7)};
         in >> v;
-        BOOST_TEST(!(v == static_cast<T>(0xAB)));
+        BOOST_TEST(in.fail());
+        BOOST_TEST(v == static_cast<T>(0));
+    }
 
-        in.clear();
+    // Low byte 0x78 is 'x': a lookalike must not complete a hex prefix
+    {
+        const std::wstring text {L'0', static_cast<wchar_t>(0x0178), L'1'};
+        std::wistringstream in {text};
+        in.flags(std::ios_base::hex);
+        T v {static_cast<T>(7)};
+        in >> v;
+        BOOST_TEST(v == static_cast<T>(0));
+
         std::wstring rest;
+        in.clear();
         in >> rest;
-        BOOST_TEST(rest == letters);
+        BOOST_TEST(rest == (std::wstring {static_cast<wchar_t>(0x0178), L'1'}));
     }
 
     // Plain wide text still works, in every base
@@ -105,12 +116,8 @@ void test_wide_sign()
         std::wistringstream in {cjk};
         int128 v {7};
         in >> v;
-        BOOST_TEST(!(v == int128 {-5}));
-
-        in.clear();
-        std::wstring rest;
-        in >> rest;
-        BOOST_TEST(rest == cjk);
+        BOOST_TEST(in.fail());
+        BOOST_TEST(v == int128 {0});
     }
     {
         std::wistringstream in {L"-77"};
