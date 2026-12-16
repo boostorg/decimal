@@ -48,30 +48,26 @@ auto operator>>(std::basic_istream<charT, traits>& is, LibIntegerType& v)
     char buffer[64] {};
     auto buffer_start {buffer};
 
-    BOOST_DECIMAL_DETAIL_INT128_IF_CONSTEXPR (!std::is_same<charT, char>::value)
-    {
-        auto first {buffer};
-        auto t_first {t_buffer};
-        const auto t_buffer_end {t_buffer + detail::strlen(t_buffer)};
+    // Narrowed element by element for every charT, char included: a std::memcpy of
+    // sizeof(t_buffer) bytes into the char buffer is out of bounds for a wide charT in the
+    // branch that is not taken before C++17, which GCC reports as -Warray-bounds.
+    // A character that does not narrow to char losslessly cannot be part of the number
+    // (a wide letter whose low byte is a digit is not that digit), so the number ends
+    // there and the rest is put back below
+    auto first {buffer};
+    auto t_first {t_buffer};
+    const auto t_buffer_end {t_buffer + detail::strlen(t_buffer)};
 
-        // A character that does not narrow to char losslessly cannot be part of the number
-        // (a wide letter whose low byte is a digit is not that digit), so the number ends
-        // there and the rest is put back below
-        while (t_first != t_buffer_end)
+    while (t_first != t_buffer_end)
+    {
+        const auto narrowed {static_cast<char>(*t_first)};
+        if (static_cast<charT>(narrowed) != *t_first)
         {
-            const auto narrowed {static_cast<char>(*t_first)};
-            if (static_cast<charT>(narrowed) != *t_first)
-            {
-                break;
-            }
-
-            *first++ = narrowed;
-            ++t_first;
+            break;
         }
-    }
-    else
-    {
-        std::memcpy(buffer, t_buffer, sizeof(t_buffer));
+
+        *first++ = narrowed;
+        ++t_first;
     }
 
     const auto flags {is.flags()};
