@@ -8,6 +8,7 @@
 #include <boost/decimal/fwd.hpp>
 #include <boost/decimal/detail/attributes.hpp>
 #include <boost/decimal/detail/apply_sign.hpp>
+#include <boost/decimal/detail/binary_to_decimal.hpp>
 #include <boost/decimal/detail/bit_cast.hpp>
 #include <boost/decimal/detail/config.hpp>
 #include "detail/int128.hpp"
@@ -165,7 +166,7 @@ private:
         BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, Decimal, detail::is_integral_v, TargetType, TargetType);
 
     template <typename Decimal, typename TargetType>
-    friend BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(Decimal val) noexcept
+    friend BOOST_DECIMAL_CXX20_CONSTEXPR auto to_float(const Decimal& val) noexcept
         BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, Decimal, detail::is_floating_point_v, TargetType, TargetType);
 
     template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetType, BOOST_DECIMAL_DECIMAL_FLOATING_TYPE Decimal>
@@ -209,9 +210,6 @@ private:
 
     template <BOOST_DECIMAL_FAST_DECIMAL_FLOATING_TYPE DecimalType>
     BOOST_DECIMAL_FORCE_INLINE friend constexpr auto fast_less_equal_impl(const DecimalType& lhs, const DecimalType& rhs) noexcept -> bool;
-
-    template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE DecimalType>
-    friend constexpr auto detail::nextafter_impl(DecimalType val, bool direction) noexcept -> DecimalType;
 
     template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetDecimalType>
     friend constexpr auto detail::to_chars_scientific_impl(char* first, char* last, const TargetDecimalType& value, chars_format fmt) noexcept -> to_chars_result;
@@ -308,6 +306,12 @@ public:
     #endif
     BOOST_DECIMAL_CXX20_CONSTEXPR decimal_fast64_t(Float val) noexcept;
 
+private:
+    // By value above for a static constant member, which has no definition before C++17. GCC inlines this form only.
+    template <typename Float>
+    BOOST_DECIMAL_CXX20_CONSTEXPR decimal_fast64_t(detail::binary_to_decimal::by_reference, const Float& val) noexcept;
+
+public:
     #ifdef BOOST_DECIMAL_UNSUPPORTED_LONG_DOUBLE
     explicit constexpr decimal_fast64_t(long double val) noexcept = delete;
     #endif
@@ -659,30 +663,23 @@ template <BOOST_DECIMAL_REAL Float>
 template <typename Float, std::enable_if_t<detail::is_floating_point_v<Float>, bool>>
 #endif
 BOOST_DECIMAL_CXX20_CONSTEXPR decimal_fast64_t::decimal_fast64_t(const Float val) noexcept
+    : decimal_fast64_t {detail::binary_to_decimal::by_reference {}, val}
+{
+}
+
+template <typename Float>
+BOOST_DECIMAL_CXX20_CONSTEXPR decimal_fast64_t::decimal_fast64_t(detail::binary_to_decimal::by_reference, const Float& val) noexcept
 {
     #ifndef BOOST_DECIMAL_FAST_MATH
-    // Neither test raises an exception of the binary environment, nor draws -Wfloat-equal
-    // The infinity comes through double because numeric_limits<__float128> is empty on old libstdc++
-    constexpr Float inf {detail::infinity_value<Float>()};
-
-    if (detail::is_nan_value(val))
+    // A finite value takes one test, which reads the exponent bits of a type without hardware compares
+    if (!detail::binary_to_decimal::takes_from_float(val))
     {
-        significand_ = detail::d64_fast_qnan;
-    }
-    else if (!(val < inf))
-    {
-        significand_ = detail::d64_fast_inf;
-    }
-    else if (!(val > -inf))
-    {
-        significand_ = detail::d64_fast_inf;
-        sign_ = true;
+        *this = detail::binary_to_decimal::special_value<decimal_fast64_t>(val);
     }
     else
     #endif
     {
-        const auto components {detail::floating_point_to_fd(val)};
-        *this = decimal_fast64_t {components.mantissa, components.exponent, components.sign};
+        *this = detail::binary_to_decimal::from_float<decimal_fast64_t>(val);
     }
 }
 
@@ -1149,7 +1146,7 @@ BOOST_DECIMAL_CXX20_CONSTEXPR decimal_fast64_t::operator long double() const noe
 #ifdef BOOST_DECIMAL_HAS_FLOAT16
 constexpr decimal_fast64_t::operator std::float16_t() const noexcept
 {
-    return static_cast<std::float16_t>(to_float<decimal_fast64_t, float>(*this));
+    return to_float<decimal_fast64_t, std::float16_t>(*this);
 }
 #endif
 #ifdef BOOST_DECIMAL_HAS_FLOAT32
@@ -1167,7 +1164,7 @@ constexpr decimal_fast64_t::operator std::float64_t() const noexcept
 #ifdef BOOST_DECIMAL_HAS_BRAINFLOAT16
 constexpr decimal_fast64_t::operator std::bfloat16_t() const noexcept
 {
-    return static_cast<std::bfloat16_t>(to_float<decimal_fast64_t, float>(*this));
+    return to_float<decimal_fast64_t, std::bfloat16_t>(*this);
 }
 #endif
 
