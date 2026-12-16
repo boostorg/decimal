@@ -20,6 +20,7 @@
 #include <boost/decimal/detail/int128/int128.hpp>
 
 #ifndef BOOST_DECIMAL_DETAIL_INT128_BUILD_MODULE
+#include <climits>
 #include <string>
 #include <format>
 #include <tuple>
@@ -147,10 +148,18 @@ constexpr auto parse_impl(ParseContext& ctx)
         ++it;
     }
 
-    // Parse the width
+    // Parse the width. Any width that fits in an int is accepted; a larger one is an error.
     while (it != ctx.end() && *it >= '0' && *it <= '9')
     {
-        padding_digits = padding_digits * 10 + (*it - '0');
+        const auto digit {static_cast<int>(*it - '0')};
+        if (padding_digits > (INT_MAX - digit) / 10)
+        {
+            BOOST_DECIMAL_DETAIL_INT128_THROW_EXCEPTION(std::format_error("Width is too large"));
+        }
+        else
+        {
+            padding_digits = padding_digits * 10 + digit;
+        }
         ++it;
     }
 
