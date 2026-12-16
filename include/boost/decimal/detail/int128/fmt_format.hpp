@@ -331,7 +331,7 @@ private:
 template <typename FormatContext>
 std::size_t dynamic_width(FormatContext& ctx, const int arg_id)
 {
-    const auto width = ctx.arg(arg_id).visit(width_visitor{});
+    const auto width {ctx.arg(arg_id).visit(width_visitor{})};
 
     if (width < 0)
     {
@@ -345,7 +345,7 @@ std::size_t dynamic_width(FormatContext& ctx, const int arg_id)
 // The last group size repeats; a size of zero or less, or CHAR_MAX, ends the grouping.
 inline void group_digits(std::string& s, const std::locale& loc)
 {
-    const auto& facet = std::use_facet<std::numpunct<char>>(loc);
+    const auto& facet {std::use_facet<std::numpunct<char>>(loc)};
     const auto grouping {facet.grouping()};
     const auto separator {facet.thousands_sep()};
 
@@ -607,14 +607,13 @@ struct formatter
             }
         }
 
-        // Apply alignment. An explicit alignment uses fill_char; with no explicit alignment and
-        // no zero-padding, integers default to right alignment with the fill character (matching
-        // std::format) and a character to left alignment.
+        // An explicit alignment wins; otherwise integers align right (matching std::format)
+        // and a character aligns left. Zero padding was applied above.
         if (s.size() < width &&
             (spec.align != boost::int128::fmt_detail::alignment::none || !spec.zero_pad))
         {
-            auto fill_count = width - s.size();
-            auto effective_align = spec.align;
+            auto fill_count {width - s.size()};
+            auto effective_align {spec.align};
             if (effective_align == boost::int128::fmt_detail::alignment::none)
             {
                 effective_align = spec.as_char ? boost::int128::fmt_detail::alignment::left : boost::int128::fmt_detail::alignment::right;

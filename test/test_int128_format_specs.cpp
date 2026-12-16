@@ -2,9 +2,10 @@
 // Distributed under the Boost Software License, Version 1.0.
 // https://www.boost.org/LICENSE_1_0.txt
 //
-// The std::format parser accepts what the standard integer formatter accepts: the locale modifier L,
-// a width taken from an argument ({} and {n}) and the c presentation type. The oracle is the same
-// specification applied to unsigned long long and long long.
+// The std::format parser follows the integer specification of the standard: the locale modifier L,
+// a width taken from an argument ({} and {n}) and the c presentation type. Where the standard
+// libraries agree, the same specification applied to unsigned long long and long long is the oracle.
+// The known differences from the builtin formatters are listed in the documentation.
 
 #include <boost/decimal/detail/int128.hpp>
 #include <boost/decimal/detail/int128/format.hpp>
@@ -315,8 +316,9 @@ void test_char()
     BOOST_TEST_EQ(vf("{:3c}", uint128 {0U}).size(), std::size_t {3});
 
     // The largest and smallest char
-    BOOST_TEST_EQ(vf("{:c}", int128 {char_max}).size(), std::size_t {1});
-    BOOST_TEST_EQ(vf("{:c}", int128 {char_min}).size(), std::size_t {1});
+    BOOST_TEST_EQ(vf("{:c}", uint128 {static_cast<unsigned>(char_max)}), std::string(1, static_cast<char>(char_max)));
+    BOOST_TEST_EQ(vf("{:c}", int128 {char_max}), std::string(1, static_cast<char>(char_max)));
+    BOOST_TEST_EQ(vf("{:c}", int128 {char_min}), std::string(1, static_cast<char>(char_min)));
 
     // Values outside the range of char are a format error, whatever their low bits are
     BOOST_TEST_EQ(vf("{:c}", uint128 {static_cast<unsigned>(char_max) + 1U}), std::string {"format_error"});
@@ -330,6 +332,7 @@ void test_char()
     BOOST_TEST_EQ(vf("{:c}", (std::numeric_limits<uint128>::max)()), std::string {"format_error"});
     BOOST_TEST_EQ(vf("{:c}", (std::numeric_limits<int128>::max)()), std::string {"format_error"});
     BOOST_TEST_EQ(vf("{:c}", (std::numeric_limits<int128>::min)()), std::string {"format_error"});
+    BOOST_TEST_EQ(vf("{:c}", uint128 {1234567U}), std::string {"format_error"});
     BOOST_TEST_EQ(vf("{:c}", int128 {-1234567}), std::string {"format_error"});
 
     // The sign, the alternate form and zero padding are accepted and ignored with c: they apply to

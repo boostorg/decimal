@@ -615,14 +615,13 @@ struct formatter<T>
             }
         }
 
-        // Apply alignment. An explicit alignment uses fill_char; with no explicit alignment and
-        // no zero-padding, integers default to right alignment with the fill character (matching
-        // std::format) and a character to left alignment.
+        // An explicit alignment wins; otherwise integers align right (matching std::format)
+        // and a character aligns left. Zero padding was applied above.
         if (s.size() < width &&
             (spec.align != boost::int128::detail::alignment::none || !spec.zero_pad))
         {
-            auto fill_count = width - s.size();
-            auto effective_align = spec.align;
+            auto fill_count {width - s.size()};
+            auto effective_align {spec.align};
             if (effective_align == boost::int128::detail::alignment::none)
             {
                 effective_align = spec.as_char ? boost::int128::detail::alignment::left : boost::int128::detail::alignment::right;

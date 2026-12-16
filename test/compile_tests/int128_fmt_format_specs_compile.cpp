@@ -16,16 +16,16 @@ int main()
     const boost::int128::int128 i {-65};
     const int width {8};
 
-    const auto a = fmt::format("{:L}", u);
-    const auto b = fmt::format("{:#012Lx}", i);
-    const auto c = fmt::format("{:{}}", u, width);
-    const auto d = fmt::format("{:<{}d}", i, width);
-    const auto e = fmt::format("{1:{0}}", width, u);
-    const auto f = fmt::format("{0:0{1}L}", i, width);
-    const auto g = fmt::format("{:c}", u);
-    const auto h = fmt::format("{:*^5c}", u);
-    const auto j = fmt::format("{:{}c}", u, width);
-    const auto k = fmt::format("{:+#05c}", u);
+    const auto a {fmt::format("{:L}", u)};
+    const auto b {fmt::format("{:#012Lx}", i)};
+    const auto c {fmt::format("{:{}}", u, width)};
+    const auto d {fmt::format("{:<{}d}", i, width)};
+    const auto e {fmt::format("{1:{0}}", width, u)};
+    const auto f {fmt::format("{0:0{1}L}", i, width)};
+    const auto g {fmt::format("{:c}", u)};
+    const auto h {fmt::format("{:*^5c}", u)};
+    const auto j {fmt::format("{:{}c}", u, width)};
+    const auto k {fmt::format("{:+#05c}", u)};
 
     return a.empty() || b.empty() || c.empty() || d.empty() || e.empty() || f.empty() || g.empty() || h.empty() || j.empty() || k.empty() ? 1 : 0;
 }
