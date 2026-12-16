@@ -292,6 +292,7 @@ run test_int128_format_width_overflow.cpp ;
 run test_int128_fmt_format_width_overflow.cpp ;
 run test_int128_format_specs.cpp ;
 run test_int128_fmt_format_specs.cpp ;
+run test_int128_format_octal_zero.cpp ;
 run-fail test_fprintf.cpp ;
 run test_frexp_ldexp.cpp ;
 # The tests set the evaluation method before the include, and the pch would hide it
