@@ -27,6 +27,12 @@ module;
 #include <cstring>
 #include <cwchar>
 
+// libstdc++ only: abi::__forced_unwind, which the int128 operator>> must rethrow. import std
+// does not provide it, so it is included here whichever way the standard library is imported.
+#if defined(__GLIBCXX__)
+#include <cxxabi.h>
+#endif
+
 // Platform intrinsic headers and the MSVC built-in 128-bit header are not part of
 // the standard library module, so they are always brought in here.
 #if __has_include(<__msvc_int128.hpp>) && _MSVC_LANG >= 202002L
