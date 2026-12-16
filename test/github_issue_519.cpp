@@ -19,7 +19,7 @@ auto main() -> int
     //
     // For Decimal 128:
     // 4.56
-    // 12.64819265438397922113369900828314
+    // 12.64819265438397922113369900828315
 
     const local_decimal_type x = local_decimal_type { 456, -2 };
 
@@ -39,7 +39,7 @@ auto main() -> int
 
         strm << std::setprecision(std::numeric_limits<local_decimal_type>::digits10) << tg;
 
-        std::cout << "Expected: 12.64819265438397922113369900828314" << std::endl;
+        std::cout << "Expected: 12.64819265438397922113369900828315" << std::endl;
         std::cout << "     Got: " << strm.str() << std::endl;
     }
 

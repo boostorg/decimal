@@ -14,6 +14,7 @@
 #include <boost/decimal/detail/attributes.hpp>
 #include <boost/decimal/detail/fenv_rounding.hpp>
 #include <boost/decimal/detail/add_impl.hpp>
+#include <boost/decimal/detail/u256.hpp>
 #include <boost/decimal/detail/cmath/impl/fixed_point_tables.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
@@ -343,6 +344,18 @@ constexpr auto fx_shr(const fx<N>& a, const unsigned s) noexcept -> fx<N>
     return r;
 }
 
+// a * 2^-s for s of 0 or 1 with no branch, as a product of two values in [1, 2) is at least 2 for about half of them
+template <int N>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto fx_shr01(const fx<N>& a, const unsigned s) noexcept -> fx<N>
+{
+    fx<N> r {};
+    for (int i {}; i < N; ++i)
+    {
+        r.w[i] = (a.w[i] >> s) | (i + 1 < N ? (a.w[i + 1 < N ? i + 1 : i] << 63U) & (0U - std::uint64_t {s}) : 0U);
+    }
+    return r;
+}
+
 // a * 2^s, for a * 2^s < 4 and 0 < s < 64.
 template <int N>
 constexpr auto fx_shl(fx<N> a, const unsigned s) noexcept -> fx<N>
@@ -648,6 +661,32 @@ constexpr auto fx_alternating(const fx<N>& z, const fx<N> (&c)[M]) noexcept -> f
     return s;
 }
 
+// c0 - u c1 + u^2 c2 - ..., or c0 + u c1 + ... with add, for two or more coefficients in one word: the even terms
+// and the odd terms as two chains in u^2, which run in parallel.
+template <int M, std::size_t Extent>
+constexpr auto fx_even_odd(const fx<1>& u, const fx_span<const fx<M>, Extent> c, const bool add) noexcept -> fx<1>
+{
+    const auto v {fx_mul(u, u)};
+    std::size_t k {c.size() - 1U};
+    auto s0 {fx_top<1>(c[k])};
+    auto s1 {fx_top<1>(c[k - 1U])};
+    while (k >= 3U)
+    {
+        k -= 2U;
+        s0 = fx_add(fx_top<1>(c[k]), fx_mul(v, s0));
+        s1 = fx_add(fx_top<1>(c[k - 1U]), fx_mul(v, s1));
+    }
+    auto even {s1};
+    auto odd {s0};
+    if (k == 2U)
+    {
+        even = fx_add(fx_top<1>(c[0]), fx_mul(v, s0));
+        odd = s1;
+    }
+    const auto uo {fx_mul(u, odd)};
+    return add ? fx_add(even, uo) : fx_sub(even, uo);
+}
+
 // c0 + z*(c1 + z*(c2 + ...)), for coefficients that are all positive.
 template <int N, std::size_t M>
 constexpr auto fx_horner(const fx<N>& z, const fx<N> (&c)[M]) noexcept -> fx<N>
@@ -898,6 +937,28 @@ constexpr auto fx_lead_digits(const boost::int128::uint128_t& m, const fx<N>& g,
     return sub ? m - q - 1U : m + q;
 }
 
+// The same with the next 64 bits of the fraction in rest
+template <int N>
+constexpr auto fx_lead_digits(const boost::int128::uint128_t& m, const fx<N>& g, const int s, const bool sub, std::uint64_t& rest) noexcept -> boost::int128::uint128_t
+{
+    std::uint64_t f {};
+    const auto d {fx_scale(m, g, f)};
+    boost::int128::uint128_t q {};
+    if (s < 39)
+    {
+        // d + f / 2^64 over 10^s: the quotient and the first 64 bits of its fraction
+        const auto ten {pow10(static_cast<boost::int128::uint128_t>(s))};
+        q = d / ten;
+        f = impl::div_mod(u256 {0U, (d - q * ten).high, (d - q * ten).low, f}, ten).quotient.bytes[0];
+    }
+    else
+    {
+        f = 0U;
+    }
+    rest = sub ? ~f : f;
+    return sub ? m - q - 1U : m + q;
+}
+
 // x = sig * 10^-k = t * 10^-a with t in [0.1, 1), as t in N words, and a in a
 template <int N>
 constexpr auto fx_lead_t(const boost::int128::uint128_t& sig, const int k, int& a) noexcept -> fx<N>
@@ -907,7 +968,7 @@ constexpr auto fx_lead_t(const boost::int128::uint128_t& sig, const int k, int& 
     return fx_from_decimal<N>(sig, nd);
 }
 
-// The same for sig + tail / 2^64
+// fx_scale for sig + tail / 2^64
 template <int N>
 constexpr auto fx_scale(const boost::int128::uint128_t& sig, const std::uint64_t tail, const fx<N>& f) noexcept -> boost::int128::uint128_t
 {
@@ -1232,6 +1293,27 @@ constexpr auto fx_wide_add(const fx_wide<N>& a, const fx_wide<N>& b, const bool 
     return fx_wide_add(a, neg ? t : b);
 }
 
+// a / 2^s as fixed point, for a wide a >= 0 below 2^(s + 2)
+template <int N>
+constexpr auto fx_wide_shr(const fx_wide<N>& a, const unsigned s) noexcept -> fx<N>
+{
+    fx<N> r {};
+    fx_shr_words(fx_make_span(r.w), fx_make_span<N>(a.w), a.w[N], s);
+    return r;
+}
+
+// a * 2^s for 0 < s < 64, where the result fits
+template <int N>
+constexpr auto fx_wide_shl(fx_wide<N> a, const unsigned s) noexcept -> fx_wide<N>
+{
+    for (int i {N}; i > 0; --i)
+    {
+        a.w[i] = (a.w[i] << s) | (a.w[i - 1] >> (64U - s));
+    }
+    a.w[0] <<= s;
+    return a;
+}
+
 // a * c, truncated, for a >= 0 and c < 4 in N words
 template <int N>
 constexpr auto fx_wide_mul(const fx_wide<N>& a, const fx<N>& c) noexcept -> fx_wide<N>
@@ -1290,6 +1372,13 @@ constexpr auto fx_wide_digits(const fx_wide<N>& v, bool& neg, int& exp10, std::u
     const int s10 {scale10 + 1 - (whole == 0U ? 0 : num_digits(whole))};
 
     exp10 = e10 - s10 - shift;
+    if (N == 1)
+    {
+        // One word: the 19 digits fit in 64 bits, and rest is not set
+        const auto scale {pow10(static_cast<std::uint64_t>(s10))};
+        const auto low {(static_cast<boost::int128::uint128_t>(scale) * f.w[0]) >> 62U};
+        return static_cast<fx_digits_t<N>>(whole * scale + low.low);
+    }
     const auto scale {pow10(static_cast<boost::int128::uint128_t>(s10))};
     return static_cast<fx_digits_t<N>>(static_cast<boost::int128::uint128_t>(whole) * scale + fx_scale(scale, f, rest));
 }
@@ -1311,6 +1400,12 @@ constexpr auto fx_wide_round(const fx_wide<N>& r, bool neg, const int e10 = 0) n
     return fx_round<T>(digits, exp10, neg);
 }
 
+// pi / 2 in five words
+constexpr auto fx_half_pi_wide() noexcept -> fx<5>
+{
+    return {{fx_table::half_pi_low.w[1], fx_table::half_pi_low.w[2], fx_table::half_pi.w[0], fx_table::half_pi.w[1], fx_table::half_pi.w[2]}};
+}
+
 // Whether sig of 37 to 39 digits is within w units of a rounding boundary of decimal128_t, and then that boundary in b
 constexpr auto fx_boundary_near(const boost::int128::uint128_t& sig, boost::int128::uint128_t& b, const std::uint64_t w = 2U) noexcept -> bool
 {
@@ -1327,6 +1422,25 @@ constexpr auto fx_boundary_near(const boost::int128::uint128_t& sig, boost::int1
 // For decimal128_t, the window of the next 64 bits of the fraction below the digits of a three-word result, in which a
 // wider step decides the rounding: 2^-16 units of the digits, far above the error of three words
 constexpr std::uint64_t fx_wide_window {UINT64_C(1) << 48U};
+
+// Whether digits of 37 to 39 digits, with the next 64 bits of the fraction in rest, are within window of a rounding
+// boundary of decimal128_t, and then that boundary in b
+constexpr auto fx_boundary_near(const boost::int128::uint128_t& digits, const std::uint64_t rest, boost::int128::uint128_t& b, const std::uint64_t window = fx_wide_window) noexcept -> bool
+{
+    if (rest >= window && rest <= ~window)
+    {
+        return false;
+    }
+    const bool low {rest < window};
+    std::uint64_t m {};
+    const auto r {fx_boundary_rest(digits, m)};
+    if (r != (low ? 0U : m - 1U))
+    {
+        return false;
+    }
+    b = low ? digits : digits + 1U;
+    return true;
+}
 
 // Whether digits of 37 to 39 digits can be next to a rounding boundary of decimal128_t, with an error below w units of
 // rest, the next 64 bits of the fraction below the digits: only where the digits are next to a boundary

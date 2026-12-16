@@ -329,6 +329,74 @@ constexpr auto just_below_one(const int scale10, const bool neg) noexcept -> T
     return fx_round<T>(static_cast<digits_type>(pow10(static_cast<boost::int128::uint128_t>(scale10 + 1)) - 1U), -scale10 - 1, neg);
 }
 
+enum class exp_kind { digits, overflow, underflow, above_one, below_one };
+
+// A result as digits * 10^exp10 with scale10 + 1 digits, or the kind of a result beyond them
+template <int words>
+struct exp_digits
+{
+    fx_digits_t<words> digits;
+    int exp10;
+    exp_kind kind;
+};
+
+// 10^t, or 10^-t with neg, for t >= 0 in words + 1 words with the scale of fx. From whole >= bound the result
+// overflows or underflows, and t below 2^-(64 words - 20) cannot change the rounding of 1.
+template <int words, bool Precise = false>
+constexpr auto exp10_wide(const std::uint64_t (&t)[static_cast<std::size_t>(words + 1)], const bool neg, const std::uint64_t bound) noexcept -> exp_digits<words>
+{
+    constexpr int scale10 {fx_scale10(words)};
+    using digits_type = fx_digits_t<words>;
+
+    const std::uint64_t whole {(t[words] << 2U) | (t[words - 1] >> 62U)};
+    if (whole >= bound)
+    {
+        return {0U, 0, neg ? exp_kind::underflow : exp_kind::overflow};
+    }
+    fx<words> f {};
+    bool tiny {whole == 0U && t[0] < (UINT64_C(1) << 18U)};
+    for (int i {}; i < words; ++i)
+    {
+        f.w[i] = t[i];
+        tiny = tiny && (i == 0 || t[i] == 0U);
+    }
+    f.w[words - 1] &= (UINT64_C(1) << 62U) - 1U;
+    if (tiny)
+    {
+        return {0U, 0, neg ? exp_kind::below_one : exp_kind::above_one};
+    }
+
+    auto exp10 {static_cast<int>(whole)};
+    if (neg)
+    {
+        exp_negate(exp10, f);
+    }
+    const auto r10 {exp10_frac<words, Precise>(f)};
+    return {static_cast<digits_type>(exp10_digits(r10, scale10)), exp10 - scale10, exp_kind::digits};
+}
+
+// A result of the kind beyond the digits, rounded once in the current mode with the sign neg
+template <typename T, int words>
+constexpr auto exp10_beyond(const exp_kind kind, const bool neg) noexcept -> T
+{
+    constexpr int scale10 {fx_scale10(words)};
+    using digits_type = fx_digits_t<words>;
+
+    return kind == exp_kind::overflow ? T {1U, 2 * std::numeric_limits<T>::max_exponent10, neg}
+         : kind == exp_kind::underflow ? T {1U, -2 * std::numeric_limits<T>::max_exponent10, neg}
+         : kind == exp_kind::above_one ? fx_round<T>(static_cast<digits_type>(pow10(static_cast<boost::int128::uint128_t>(scale10))), -scale10, neg)
+                                       : just_below_one<T, digits_type>(scale10, neg);
+}
+
+// The bound of the first try of exp in one word, in units of its 19 digits; test_first_try_bounds checks it
+constexpr std::uint64_t exp_word_units {2U};
+
+// The bound of the 38 or 39 digits d of exp in two words, in units of d; test_first_try_bounds checks it
+BOOST_DECIMAL_FORCE_INLINE constexpr auto exp_two_word_units(const boost::int128::uint128_t& d) noexcept -> std::uint64_t
+{
+    return static_cast<std::uint64_t>(d >> 119U) + 2U;
+}
+
 // Whether the 38 or 39 digits d of exp from words words, below 2 units off in three words and below d * 2^-119 + 2 in
 // two, can round to another value than the exact one: for decimal64_t the boundaries are multiples of 5 * 10^21
 template <int words>
@@ -340,7 +408,7 @@ constexpr auto exp_near_boundary(const boost::int128::uint128_t& d) noexcept -> 
     }
     const auto unit {pow10(static_cast<boost::int128::uint128_t>(21)) * 5U};
     const auto rest {d % unit};
-    const auto w {(d >> 119U) + 2U};
+    const boost::int128::uint128_t w {exp_two_word_units(d)};
     return rest < w || rest > unit - w;
 }
 
@@ -394,6 +462,13 @@ constexpr auto exp_wide_reaches(const fx_wide<5>& x, const bool neg, const fx_wi
     return (fx_wide_add(neg ? fx_wide_negate(x) : x, l, true).w[5] >> 63U) == 0U;
 }
 
+// ln(v) in five words for 0 < v < 4
+constexpr auto exp_wide_ln(const fx<5>& v) noexcept -> fx_wide<5>
+{
+    const int s {fx_countl_zero(v) - 1};
+    return log_detail::log_wide_of(fx_shift(v, s), -s, 0, log_detail::log_base::e);
+}
+
 // Whether exp(x) >= b * 10^q, or 2^x >= b * 10^q with base2, for |x| = sig * 10^-k with the integer part whole, the
 // sign neg and b below 2^127: x >= log(b * 10^q)
 BOOST_DECIMAL_NO_INLINE constexpr auto exp_reaches(const boost::int128::uint128_t& sig, const int k, const std::uint64_t whole, const bool neg,
@@ -417,7 +492,7 @@ constexpr auto exp_wide_stage(const boost::int128::uint128_t& sig, const int k, 
     const auto whole {static_cast<std::uint64_t>(wide_whole)};
     if (wide_whole >= exp_bound<T, Base2>())
     {
-        return neg ? T {1, -2 * std::numeric_limits<T>::max_exponent10} : T {1, 2 * std::numeric_limits<T>::max_exponent10};
+        return exp10_beyond<T, words>(neg ? exp_kind::underflow : exp_kind::overflow, false);
     }
     const auto& c {Base2 ? fx_table::log10_2 : fx_table::log10_e};
 
@@ -426,7 +501,7 @@ constexpr auto exp_wide_stage(const boost::int128::uint128_t& sig, const int k, 
         // A first try in two words: its error is below 46 units of 2^-126, so below d2 * 2^-119 + 2 units of d2
         const auto y2 {exp_log10_signed<2>(sig, k, whole, c, neg)};
         const auto d2 {exp10_digits(exp10_frac<2, true>(y2.f), fx_scale10(2))};
-        if (!fx_near_boundary(d2, static_cast<std::uint64_t>(d2 >> 119U) + 2U))
+        if (!fx_near_boundary(d2, exp_two_word_units(d2)))
         {
             return fx_round<T>(static_cast<digits_type>(d2), y2.exp10 - fx_scale10(2), false);
         }
@@ -493,8 +568,6 @@ constexpr auto exp_fixed(const T x) noexcept -> T
 {
     constexpr int p {std::numeric_limits<T>::digits10};
     constexpr int words {fx_words(p)};
-    constexpr int scale10 {fx_scale10(words)};
-    using digits_type = fx_digits_t<words>;
 
     int e {};
     const auto sig {static_cast<boost::int128::uint128_t>(frexp10(x, &e))};
@@ -505,8 +578,7 @@ constexpr auto exp_fixed(const T x) noexcept -> T
     // For |x| < 10^-(p + 1), exp(x) rounds as a value just above or just below 1
     if (k >= 2 * p + 1)
     {
-        return neg ? just_below_one<T, digits_type>(scale10, false)
-                   : fx_round<T>(static_cast<digits_type>(pow10(static_cast<boost::int128::uint128_t>(scale10))), -scale10, false);
+        return exp10_beyond<T, words>(neg ? exp_kind::below_one : exp_kind::above_one, false);
     }
 
     BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words < 3))
@@ -521,7 +593,7 @@ constexpr auto exp_fixed(const T x) noexcept -> T
             int e1 {};
             const auto d1 {exp_word_digits<Base2, (p < 16)>(s1, k1, neg, e1)};
             T r {};
-            if (fx_try_round(d1, e1 - fx_scale10(1), false, exp_word_bound<T>(2U), r))
+            if (fx_try_round(d1, e1 - fx_scale10(1), false, exp_word_bound<T>(exp_word_units), r))
             {
                 return r;
             }
