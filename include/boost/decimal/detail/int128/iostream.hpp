@@ -54,9 +54,19 @@ auto operator>>(std::basic_istream<charT, traits>& is, LibIntegerType& v)
         auto t_first {t_buffer};
         const auto t_buffer_end {t_buffer + detail::strlen(t_buffer)};
 
+        // A character that does not narrow to char losslessly cannot be part of the number
+        // (a wide letter whose low byte is a digit is not that digit), so the number ends
+        // there and the rest is put back below
         while (t_first != t_buffer_end)
         {
-            *first++ = static_cast<char>(*t_first++);
+            const auto narrowed {static_cast<char>(*t_first)};
+            if (static_cast<charT>(narrowed) != *t_first)
+            {
+                break;
+            }
+
+            *first++ = narrowed;
+            ++t_first;
         }
     }
     else
