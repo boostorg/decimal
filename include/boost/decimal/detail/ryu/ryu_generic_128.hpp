@@ -9,6 +9,7 @@
 #include <boost/decimal/detail/ryu/generic_128.hpp>
 #include <boost/decimal/detail/integer_search_trees.hpp>
 #include <boost/decimal/detail/config.hpp>
+#include <boost/decimal/detail/binary_bits.hpp>
 #include <boost/decimal/detail/bit_layouts.hpp>
 #include <boost/decimal/detail/bit_cast.hpp>
 
@@ -47,6 +48,9 @@ struct floating_decimal_128
     unsigned_128_type mantissa;
     int32_t exponent;
     bool sign;
+    // Whether the exact value is above (1) or below (-1) the digits, or 0 when they are exact, so that the digits
+    // can round correctly to a narrower precision
+    int32_t direction;
 };
 
 #ifdef __GNUC__
@@ -71,6 +75,56 @@ static char* s(unsigned_128_type v) {
 }
 #endif
 
+// x / 10 is the top 128 bits of x * ceil(2^131 / 10) shifted right by 3, exact for all x as in 64 bits.
+// The division of uint128_t by 10 calls a long division.
+constexpr auto div10(const unsigned_128_type x) noexcept -> unsigned_128_type
+{
+    constexpr std::uint64_t high {UINT64_C(0xCCCCCCCCCCCCCCCC)};
+    constexpr std::uint64_t low {UINT64_C(0xCCCCCCCCCCCCCCCD)};
+    const auto ll {unsigned_128_type {x.low} * low};
+    const auto lh {unsigned_128_type {x.low} * high};
+    const auto hl {unsigned_128_type {x.high} * low};
+    const auto mid {unsigned_128_type {ll.high} + unsigned_128_type {lh.low} + unsigned_128_type {hl.low}};
+    const auto top {unsigned_128_type {x.high} * high + unsigned_128_type {lh.high} + unsigned_128_type {hl.high} + unsigned_128_type {mid.high}};
+    return top >> 3U;
+}
+
+// x mod 10^8 from x mod 2^8 and (x >> 8) mod 5^8, where 2^64 mod 5^8 is 176616.
+// It avoids the 128-bit division.
+constexpr auto mod_pow10_8(const unsigned_128_type x) noexcept -> std::uint64_t
+{
+    constexpr std::uint64_t pow5_8 {390625U};
+    const auto y {x >> 8U};
+    const auto r {((y.high % pow5_8) * UINT64_C(176616) + y.low % pow5_8) % pow5_8};
+    return (r << 8U) | (x.low & 255U);
+}
+
+// A struct of arrays has one definition of each table, also in C++14
+template <bool b>
+struct inv_pow5_table_imp
+{
+    // 5^-k mod 2^128 for k from 0 to 8, which divides a multiple of 5^k exactly
+    static constexpr unsigned_128_type values[9] = {
+        {UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000001)},
+        {UINT64_C(0xCCCCCCCCCCCCCCCC), UINT64_C(0xCCCCCCCCCCCCCCCD)},
+        {UINT64_C(0x28F5C28F5C28F5C2), UINT64_C(0x8F5C28F5C28F5C29)},
+        {UINT64_C(0x6E978D4FDF3B645A), UINT64_C(0x1CAC083126E978D5)},
+        {UINT64_C(0x495182A9930BE0DE), UINT64_C(0xD288CE703AFB7E91)},
+        {UINT64_C(0xDB76B3BB83CF2CF9), UINT64_C(0x5D4E8FB00BCBE61D)},
+        {UINT64_C(0xC57E23F24D8FD5CB), UINT64_C(0x790FB65668C26139)},
+        {UINT64_C(0xC1193A63A91CC45B), UINT64_C(0xE5032477AE8D46A5)},
+        {UINT64_C(0xF36B7213EE9F5A78), UINT64_C(0xC767074B22E90E21)},
+    };
+};
+
+#if !(defined(__cpp_inline_variables) && __cpp_inline_variables >= 201606L) && (!defined(_MSC_VER) || _MSC_VER != 1900)
+
+template <bool b> constexpr unsigned_128_type inv_pow5_table_imp<b>::values[];
+
+#endif
+
+using inv_pow5_table = inv_pow5_table_imp<true>;
+
 inline constexpr auto generic_binary_to_decimal(
         const unsigned_128_type bits,
         const std::uint32_t mantissaBits, const std::uint32_t exponentBits, const bool explicitLeadingBit) noexcept -> struct floating_decimal_128
@@ -91,7 +145,7 @@ inline constexpr auto generic_binary_to_decimal(
 
     if (ieeeExponent == 0 && ieeeMantissa == 0U)
     {
-        struct floating_decimal_128 fd {0, 0, ieeeSign};
+        struct floating_decimal_128 fd {0, 0, ieeeSign, 0};
         return fd;
     }
     if (ieeeExponent == ((1u << exponentBits) - 1u))
@@ -162,9 +216,7 @@ inline constexpr auto generic_binary_to_decimal(
         const std::int32_t i = -e2 + static_cast<std::int32_t>(q) + k;
         std::uint64_t pow5[4] {};
         generic_computeInvPow5(q, pow5);
-        vr = mulShift(4U * m2, pow5, static_cast<std::uint32_t>(i));
-        vp = mulShift(4U * m2 + 2U, pow5, static_cast<std::uint32_t>(i));
-        vm = mulShift(4U * m2 - 1U - mmShift, pow5, static_cast<std::uint32_t>(i));
+        vr = mulShiftAll(m2, pow5, static_cast<std::uint32_t>(i), mmShift, vp, vm);
 
         #ifdef BOOST_DECIMAL_DEBUG_RYU
         printf("%s * 2^%d / 10^%d\n", s(mv), e2, q);
@@ -174,10 +226,11 @@ inline constexpr auto generic_binary_to_decimal(
         // floor(log_5(2^128)) = 55, this is very conservative
         if (q <= 55)
         {
-            // Only one of mp, mv, and mm can be a multiple of 5, if any.
-            if (mv % 5U == 0U)
+            // Only one of mp, mv, and mm can be a multiple of 5, if any. With q == 0, vr is the exact value.
+            vrIsTrailingZeros = q == 0U;
+            if (multipleOfPowerOf5(mv, 1))
             {
-                vrIsTrailingZeros = multipleOfPowerOf5(mv, q - 1);
+                vrIsTrailingZeros = multipleOfPowerOf5(mv, q);
             }
             else if (acceptBounds)
             {
@@ -203,9 +256,7 @@ inline constexpr auto generic_binary_to_decimal(
         const int32_t j = static_cast<int32_t>(q) - k;
         uint64_t pow5[4U] {};
         generic_computePow5(static_cast<uint32_t>(i), pow5);
-        vr = mulShift(4U * m2, pow5, static_cast<std::uint32_t>(j));
-        vp = mulShift(4U * m2 + 2U, pow5, static_cast<std::uint32_t>(j));
-        vm = mulShift(4U * m2 - 1U - mmShift, pow5, static_cast<std::uint32_t>(j));
+        vr = mulShiftAll(m2, pow5, static_cast<std::uint32_t>(j), mmShift, vp, vm);
 
         #ifdef BOOST_DECIMAL_DEBUG_RYU
         printf("%s * 5^%d / 10^%d\n", s(mv), -e2, q);
@@ -231,12 +282,12 @@ inline constexpr auto generic_binary_to_decimal(
         }
         else if (q < 127)
         {
-            // We need to compute min(ntz(mv), pow5Factor(mv) - e2) >= q-1
-            // <=> ntz(mv) >= q-1  &&  pow5Factor(mv) - e2 >= q-1
-            // <=> ntz(mv) >= q-1    (e2 is negative and -e2 >= q)
-            // <=> (mv & ((1 << (q-1)) - 1)) == 0
+            // We need to compute min(ntz(mv), pow5Factor(mv) - e2) >= q
+            // <=> ntz(mv) >= q  &&  pow5Factor(mv) - e2 >= q
+            // <=> ntz(mv) >= q    (e2 is negative and -e2 >= q)
+            // <=> (mv & ((1 << q) - 1)) == 0
             // We also need to make sure that the left shift does not overflow.
-            vrIsTrailingZeros = multipleOfPowerOf2(mv, q - 1);
+            vrIsTrailingZeros = multipleOfPowerOf2(mv, q);
 
             #ifdef BOOST_DECIMAL_DEBUG_RYU
             printf("vr is trailing zeros=%s\n", vrIsTrailingZeros ? "true" : "false");
@@ -256,16 +307,51 @@ inline constexpr auto generic_binary_to_decimal(
     uint8_t lastRemovedDigit = 0;
     unsigned_128_type output {};
 
-    while (vp / UINT64_C(10) > vm / UINT64_C(10))
+    // A multiple of 10^k lies in (vm, vp] if vp mod 10^k < vp - vm. With the remainders
+    // mod 10^8, the digits go 8 at a time and then one at a time in 64 bits.
+    auto rp {mod_pow10_8(vp)};
+    while (vp - vm > rp)
     {
-        vmIsTrailingZeros &= vm % 10U == 0U;
-        vrIsTrailingZeros &= lastRemovedDigit == 0;
-        lastRemovedDigit = static_cast<uint8_t>(vr % 10U);
-        vr /= 10U;
-        vp /= 10U;
-        vm /= 10U;
-        ++removed;
+        const auto rr {mod_pow10_8(vr)};
+        const auto rm {mod_pow10_8(vm)};
+        vmIsTrailingZeros &= rm == 0U;
+        vrIsTrailingZeros &= lastRemovedDigit == 0 && rr % 10000000U == 0U;
+        lastRemovedDigit = static_cast<uint8_t>(rr / 10000000U);
+        vr = ((vr - rr) >> 8U) * inv_pow5_table::values[8];
+        vp = ((vp - rp) >> 8U) * inv_pow5_table::values[8];
+        vm = ((vm - rm) >> 8U) * inv_pow5_table::values[8];
+        rp = mod_pow10_8(vp);
+        removed += 8U;
     }
+
+    // vm <= vr <= vp and vp - vm <= vp mod 10^8, so vr and vm mod 10^8 follow
+    const auto delta {(vp - vm).low};
+    auto qp {rp};
+    auto qr {rp - (vp - vr).low};
+    auto qm {rp - delta};
+    std::uint64_t ap {};
+    std::uint64_t ar {};
+    std::uint64_t am {};
+    std::uint64_t pow10 {1U};
+    std::uint32_t k {};
+    while (ap + qp % 10U * pow10 < delta)
+    {
+        vrIsTrailingZeros &= lastRemovedDigit == 0;
+        lastRemovedDigit = static_cast<uint8_t>(qr % 10U);
+        ap += qp % 10U * pow10;
+        ar += static_cast<std::uint64_t>(lastRemovedDigit) * pow10;
+        am += qm % 10U * pow10;
+        qp /= 10U;
+        qr /= 10U;
+        qm /= 10U;
+        pow10 *= 10U;
+        ++k;
+    }
+    // floor(vm / 10^k) is the new vr if vr - vm is at most vr mod 10^k
+    vmIsTrailingZeros &= am == 0U;
+    auto vrIsVm {(vr - vm).low <= ar};
+    vr = ((vr - ar) >> k) * inv_pow5_table::values[k];
+    removed += k;
 
     #ifdef BOOST_DECIMAL_DEBUG_RYU
     printf("V+=%s\nV =%s\nV-=%s\n", s(vp), s(vr), s(vm));
@@ -274,15 +360,19 @@ inline constexpr auto generic_binary_to_decimal(
 
     if (vmIsTrailingZeros)
     {
-        while (vm % 10U == 0U)
+        vm = ((vm - am) >> k) * inv_pow5_table::values[k];
+        auto vm_div10 {div10(vm)};
+        while (vm == vm_div10 * 10U)
         {
+            const auto vr_div10 {div10(vr)};
             vrIsTrailingZeros &= lastRemovedDigit == 0;
-            lastRemovedDigit = static_cast<uint8_t>(vr % 10U);
-            vr /= 10U;
-            vp /= 10U;
-            vm /= 10U;
+            lastRemovedDigit = static_cast<uint8_t>(vr - vr_div10 * 10U);
+            vr = vr_div10;
+            vm = vm_div10;
+            vm_div10 = div10(vm);
             ++removed;
         }
+        vrIsVm = vr == vm;
     }
 
     #ifdef BOOST_DECIMAL_DEBUG_RYU
@@ -296,7 +386,7 @@ inline constexpr auto generic_binary_to_decimal(
         lastRemovedDigit = 4;
     }
     // We need to take vr+1 if vr is outside bounds, or we need to round up.
-    output = vr + static_cast<unsigned_128_type>((vr == vm && (!acceptBounds || !vmIsTrailingZeros)) || (lastRemovedDigit >= 5));
+    output = vr + static_cast<unsigned_128_type>((vrIsVm && (!acceptBounds || !vmIsTrailingZeros)) || (lastRemovedDigit >= 5));
     const auto exp = e10 + static_cast<std::int32_t>(removed);
 
     #ifdef BOOST_DECIMAL_DEBUG_RYU
@@ -305,54 +395,21 @@ inline constexpr auto generic_binary_to_decimal(
     printf("EXP=%d\n", exp);
     #endif
 
-    return {output, exp, ieeeSign};
+    // The digits are above the exact value when they rounded up, and below it when a removed digit is not zero
+    const std::int32_t direction {output != vr ? -1 :
+                                  static_cast<std::int32_t>(!vrIsTrailingZeros || lastRemovedDigit != 0)};
+    return {output, exp, ieeeSign, direction};
 }
 
 template <typename T>
 BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128(T val) noexcept -> floating_decimal_128;
 
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<float>(float val) noexcept -> floating_decimal_128
-{
-    static_assert(sizeof(float) == sizeof(uint32_t), "Float is not 32 bits");
-    auto bits = bit_cast<uint32_t>(val);
-    return generic_binary_to_decimal(bits, 23, 8, false);
-}
-
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<double>(double val) noexcept -> floating_decimal_128
-{
-    static_assert(sizeof(double) == sizeof(uint64_t), "Double is not 64 bits");
-    auto bits = bit_cast<uint64_t>(val);
-    return generic_binary_to_decimal(bits, 52, 11, false);
-}
-
-#if BOOST_DECIMAL_LDBL_BITS == 64
+#if BOOST_DECIMAL_LDBL_BITS == 80
 
 template <>
 BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<long double>(long double val) noexcept -> floating_decimal_128
 {
-    static_assert(sizeof(long double) == sizeof(uint64_t), "Long double is not 64 bits");
-    auto bits = bit_cast<uint64_t>(val);
-    return generic_binary_to_decimal(bits, 52, 11, false);
-}
-
-#elif BOOST_DECIMAL_LDBL_BITS == 80
-
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<long double>(long double val) noexcept -> floating_decimal_128
-{
-    auto bits = bit_cast<unsigned_128_type>(val);
-
-    #ifdef BOOST_DECIMAL_DEBUG_RYU
-    // For some odd reason, this ends up with noise in the top 48 bits. We can
-    // clear out those bits with the following line; this is not required, the
-    // conversion routine should ignore those bits, but the debug output can be
-    // confusing if they aren't 0s.
-    bits &= (one << 80) - 1;
-    #endif
-
-    return generic_binary_to_decimal(bits, 64, 15, true);
+    return generic_binary_to_decimal(wide_bits(val), 64, 15, true);
 }
 
 #elif BOOST_DECIMAL_LDBL_BITS == 128
@@ -388,50 +445,6 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<__float128>(__float12
     return generic_binary_to_decimal(bits, 112, 15, false);
 }
 
-#endif
-
-// Use float as an interchange format
-#ifdef BOOST_DECIMAL_HAS_FLOAT16
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<std::float16_t>(std::float16_t val) noexcept -> floating_decimal_128
-{
-    auto f = static_cast<float>(val);
-    static_assert(sizeof(float) == sizeof(uint32_t), "Float is not 32 bits");
-    auto bits = bit_cast<uint32_t>(f);
-    return generic_binary_to_decimal(bits, 23, 8, false);
-}
-#endif
-
-// Use float as an interchange format
-#ifdef BOOST_DECIMAL_HAS_BRAINFLOAT16
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<std::bfloat16_t>(std::bfloat16_t val) noexcept -> floating_decimal_128
-{
-    float f = static_cast<float>(val);
-    static_assert(sizeof(float) == sizeof(uint32_t), "Float is not 32 bits");
-    auto bits = bit_cast<uint32_t>(f);
-    return generic_binary_to_decimal(bits, 23, 8, false);
-}
-#endif
-
-#ifdef BOOST_DECIMAL_HAS_FLOAT32
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<std::float32_t>(std::float32_t f) noexcept -> floating_decimal_128
-{
-    static_assert(sizeof(std::float32_t) == sizeof(uint32_t), "Float is not 32 bits");
-    auto bits = bit_cast<uint32_t>(f);
-    return generic_binary_to_decimal(bits, 23, 8, false);
-}
-#endif
-
-#ifdef BOOST_DECIMAL_HAS_FLOAT64
-template <>
-BOOST_DECIMAL_CXX20_CONSTEXPR auto floating_point_to_fd128<std::float64_t>(std::float64_t f) noexcept -> floating_decimal_128
-{
-    static_assert(sizeof(std::float64_t) == sizeof(uint64_t), "std::float64_t is not 64 bits");
-    auto bits = bit_cast<uint64_t>(f);
-    return generic_binary_to_decimal(bits, 52, 11, false);
-}
 #endif
 
 #ifdef BOOST_DECIMAL_HAS_STDFLOAT128
