@@ -59,6 +59,9 @@ project : requirements
   <toolset>clang:<warnings-as-errors>on
   <toolset>gcc:<warnings-as-errors>on
 
+  # The tests compile much faster with -O2 than with the -O3 of the release variant
+  <toolset>gcc,<variant>release:<cxxflags>-O2
+
   [ requires cxx14_decltype_auto cxx14_generic_lambdas cxx14_return_type_deduction cxx14_variable_templates cxx14_constexpr ]
 
   # Precompile boost/decimal.hpp once per variant and force-include it into every test
