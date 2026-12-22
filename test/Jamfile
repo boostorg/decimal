@@ -207,6 +207,7 @@ run github_issue_nextafter_overflow.cpp ;
 run github_issue_nextafter_overflow.cpp : : : <define>BOOST_DECIMAL_FAST_MATH <pch>off : github_issue_nextafter_overflow_fast_math ;
 run github_issue_nan_payload.cpp ;
 run github_issue_ctor_plus_minus.cpp ;
+run github_issue_format_fill_brace.cpp ;
 
 run link_1.cpp link_2.cpp link_3.cpp ;
 run quick.cpp ;
