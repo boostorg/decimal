@@ -33,6 +33,7 @@ int printf(const char* format, Dec... values) noexcept;
 These functions are limited in their support to only decimal floating point types, and are not a complete replacement for their `std::` equivalents.
 Like `std::snprintf`, `snprintf` writes as many characters as fit in the buffer, followed by a null terminator when `buf_size` is not 0, and returns the length of the full output.
 If a conversion has no value, the functions return -1 and set `errno` to `EINVAL`.
+Without values, only a qualified call, as `boost::decimal::printf("text")`, is sure to call these functions.
 
 == Type Modifiers
 

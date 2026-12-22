@@ -209,6 +209,7 @@ run github_issue_nan_payload.cpp ;
 run github_issue_ctor_plus_minus.cpp ;
 run github_issue_format_fill_brace.cpp ;
 run github_issue_format_precision_digits.cpp ;
+run github_issue_cstdio_no_values.cpp ;
 
 run link_1.cpp link_2.cpp link_3.cpp ;
 run quick.cpp ;
