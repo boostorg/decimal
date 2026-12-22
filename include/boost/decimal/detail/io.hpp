@@ -498,17 +498,19 @@ auto operator<<(std::basic_ostream<charT, traits>& os, const DecimalType& d)
         {
             detail::put_decimal(os, d);
         }
+        #ifdef __GLIBCXX__
+        catch (const abi::__forced_unwind&)
+        {
+            // The cancellation of a thread goes on, as in num_put, or glibc ends the program
+            detail::set_badbit(os);
+            throw;
+        }
+        #endif
         catch (...)
         {
             // An exception during the output sets badbit, and goes to the caller only when badbit is in the
             // exception mask. setstate throws ios_base::failure for that mask, so the original exception is rethrown
-            try
-            {
-                os.setstate(std::ios_base::badbit);
-            }
-            catch (const std::ios_base::failure&)
-            {
-            }
+            detail::set_badbit(os);
             if (os.exceptions() & std::ios_base::badbit)
             {
                 throw;
