@@ -86,6 +86,10 @@ inline auto strtod_converted(const charT* str, charT** endptr, const std::size_t
         heap_buffer.reset(new(std::nothrow) char[str_length + 1U]);
         if (heap_buffer == nullptr)
         {
+            if (endptr != nullptr)
+            {
+                *endptr = const_cast<charT*>(str);
+            }
             errno = ENOMEM;
             return std::numeric_limits<TargetDecimalType>::quiet_NaN();
         }
@@ -128,6 +132,10 @@ inline auto strtod_impl(const char* str, char** endptr) noexcept -> TargetDecima
 {
     if (str == nullptr)
     {
+        if (endptr != nullptr)
+        {
+            *endptr = nullptr;
+        }
         errno = EINVAL;
         return std::numeric_limits<TargetDecimalType>::quiet_NaN();
     }
@@ -156,6 +164,10 @@ inline auto wcstod_impl(const wchar_t* str, wchar_t** endptr) noexcept -> Target
 {
     if (str == nullptr)
     {
+        if (endptr != nullptr)
+        {
+            *endptr = nullptr;
+        }
         errno = EINVAL;
         return std::numeric_limits<TargetDecimalType>::quiet_NaN();
     }

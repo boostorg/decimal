@@ -8,6 +8,7 @@
 #include <boost/decimal.hpp>
 #include <boost/core/lightweight_test.hpp>
 #include <cstdlib>
+#include <cerrno>
 #include <climits>
 #include <locale>
 #include <new>
@@ -17,6 +18,7 @@ using namespace boost::decimal;
 using namespace boost::decimal::literals;
 
 static std::size_t allocations {};
+static bool fail_nothrow {};
 
 // Both array new forms use malloc, so that delete[] can free either, and a failure ends the test
 void* operator new[](std::size_t size)
@@ -32,7 +34,7 @@ void* operator new[](std::size_t size)
 void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
 {
     ++allocations;
-    return std::malloc(size);
+    return fail_nothrow ? nullptr : std::malloc(size);
 }
 
 void operator delete[](void* p) noexcept
@@ -149,6 +151,31 @@ void test_long(const char* separator)
     BOOST_TEST_EQ(wend - wtext.c_str(), static_cast<std::ptrdiff_t>(wtext.size() - 2U));
 }
 
+// Without memory for a long number, the functions read nothing, as C says for no conversion
+template <typename T>
+void test_no_memory()
+{
+    std::wstring text (1500U, L'1');
+    wchar_t* end {&text[1]};
+    fail_nothrow = true;
+    errno = 0;
+    const auto value {wcstod<T>(text.c_str(), &end)};
+    fail_nothrow = false;
+    BOOST_TEST(isnan(value));
+    BOOST_TEST_EQ(errno, ENOMEM);
+    BOOST_TEST(end == text.c_str());
+
+    char first {'1'};
+    char* narrow_end {&first};
+    errno = 0;
+    BOOST_TEST(isnan(strtod<T>(nullptr, &narrow_end)));
+    BOOST_TEST_EQ(errno, EINVAL);
+    BOOST_TEST(narrow_end == nullptr);
+    end = &text[0];
+    BOOST_TEST(isnan(wcstod<T>(nullptr, &end)));
+    BOOST_TEST(end == nullptr);
+}
+
 // A locale with ',' as the point and '.' between groups of three digits
 class point_comma : public std::numpunct<char>
 {
@@ -164,6 +191,9 @@ void test()
     test_text<T>();
     test_adjacent<T>();
     test_long<T>("000");
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    test_no_memory<T>();
+    #endif
 
     std::locale::global(std::locale(std::locale::classic(), new point_comma));
     test_long<T>(".000");
@@ -190,6 +220,18 @@ void test_separator_as_point()
     str = "-.5";
     static_cast<void>(strtod64(str, &end));
     BOOST_TEST_EQ(end - str, 0);
+
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    // Only a locale with another point or a separator needs the buffer for a long number
+    const std::string text (1500U, '1');
+    fail_nothrow = true;
+    errno = 0;
+    const auto value {strtod64(text.c_str(), &end)};
+    fail_nothrow = false;
+    BOOST_TEST(isnan(value));
+    BOOST_TEST_EQ(errno, ENOMEM);
+    BOOST_TEST(end == text.c_str());
+    #endif
 
     // A wide character that is not a char is not a digit
     wchar_t* wide_end {};
