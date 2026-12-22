@@ -78,7 +78,7 @@ constexpr auto format_alignment(const char_type c) -> format_align_option
 
 // Parses [[fill]align][sign][0][width][.precision][L][type][L] of std::format and {fmt} into spec, and
 // returns the iterator at the closing brace. An error throws Error, or without exceptions returns the
-// iterator at the bad character, so that the library reports the format string as invalid. Only a
+// iterator at or before the bad character, so that the library reports the format string as invalid. Only a
 // type that keeps the cohort of a value accepts a and A
 template <typename Error, typename CharT, typename Iterator>
 constexpr auto parse_format_spec(Iterator it, const Iterator end, format_spec<CharT>& spec, const bool keeps_cohort) -> Iterator
@@ -129,7 +129,16 @@ constexpr auto parse_format_spec(Iterator it, const Iterator end, format_spec<Ch
     if (it != end && *it == static_cast<char_type>('.'))
     {
         ++it;
+        const auto precision_first {it};
         spec.precision = parse_format_number(it, end, overflow);
+        if (it == precision_first)
+        {
+            #ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
+            throw Error("The precision has no digits");
+            #else
+            return first;
+            #endif
+        }
     }
     if (overflow)
     {
