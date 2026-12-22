@@ -20,7 +20,7 @@ auto from_string_impl(const std::string& str, std::size_t* idx)
     BOOST_DECIMAL_REQUIRES(detail::is_decimal_floating_point_v, DecimalType)
 {
     DecimalType val;
-    const auto r {from_chars_general_impl<DecimalType, true>(str.data(), str.data() + str.size(), val, chars_format::general)};
+    const auto r {from_chars_general_impl<DecimalType, range_check::overflow>(str.data(), str.data() + str.size(), val, chars_format::general)};
 
     // The compares, and not isinf, also find the text "inf" with BOOST_DECIMAL_FAST_MATH
     if (r.ec == std::errc::result_out_of_range || val == std::numeric_limits<DecimalType>::infinity() ||

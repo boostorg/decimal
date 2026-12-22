@@ -54,7 +54,7 @@ namespace decimal {
 BOOST_DECIMAL_EXPORT template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetDecimalType>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars(const char* first, const char* last, TargetDecimalType& value, const chars_format fmt = chars_format::general) noexcept -> from_chars_result
 {
-    return detail::from_chars_general_impl(first, last, value, fmt);
+    return detail::from_chars_general_impl<TargetDecimalType, detail::range_check::all>(first, last, value, fmt);
 }
 
 #ifndef BOOST_DECIMAL_HAS_STD_STRING_VIEW
@@ -62,7 +62,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars(const char* first, const char* last
 BOOST_DECIMAL_EXPORT template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetDecimalType>
 constexpr auto from_chars(const std::string& str, TargetDecimalType& value, const chars_format fmt = chars_format::general) noexcept -> from_chars_result
 {
-    return detail::from_chars_general_impl(str.data(), str.data() + str.size(), value, fmt);
+    return detail::from_chars_general_impl<TargetDecimalType, detail::range_check::all>(str.data(), str.data() + str.size(), value, fmt);
 }
 
 #else
@@ -70,7 +70,7 @@ constexpr auto from_chars(const std::string& str, TargetDecimalType& value, cons
 BOOST_DECIMAL_EXPORT template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetDecimalType>
 constexpr auto from_chars(std::string_view str, TargetDecimalType& value, chars_format fmt = chars_format::general) noexcept -> from_chars_result
 {
-    return detail::from_chars_general_impl(str.data(), str.data() + str.size(), value, fmt);
+    return detail::from_chars_general_impl<TargetDecimalType, detail::range_check::all>(str.data(), str.data() + str.size(), value, fmt);
 }
 
 #endif

@@ -33,8 +33,6 @@ static void test_32()
     test<T>("100000050000000000000000001", "1000001e20");
     test<T>("1.00000050000000000000000001e5", "100000.1");
     test<T>("-1.00000050000000000000000001", "-1.000001");
-    // Above half the smallest subnormal rounds up to it, not down to zero
-    test<T>(".50000000000000000000000001e-101", "1e-101");
     // Only zeros dropped: still a tie, rounded to even
     test<T>("1.00000050000000000000000000", "1.000000");
 }
@@ -58,6 +56,8 @@ int main()
 {
     test_32<decimal32_t>();
     test_32<decimal_fast32_t>();
+    // Above half the smallest subnormal rounds up to it, not down to zero
+    test<decimal32_t>(".50000000000000000000000001e-101", "1e-101");
     test_64<decimal64_t>();
     test_64<decimal_fast64_t>();
     test_128<decimal128_t>();

@@ -101,7 +101,7 @@ template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE DecimalType>
 auto convert_text(const char* first, const char* last, void* value, const chars_format fmt, const bool is_word) -> from_chars_result
 {
     auto& d {*static_cast<DecimalType*>(value)};
-    const auto r {from_chars_general_impl<DecimalType, true>(first, last, d, fmt)};
+    const auto r {from_chars_general_impl<DecimalType, range_check::overflow>(first, last, d, fmt)};
     if ((r || r.ec == std::errc::result_out_of_range) && (r.ptr == last || is_word))
     {
         return r;

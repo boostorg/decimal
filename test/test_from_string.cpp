@@ -76,34 +76,63 @@ void test()
     }
 }
 
+#ifdef BOOST_DECIMAL_DISABLE_EXCEPTIONS
+
+// With BOOST_DECIMAL_FAST_MATH, isnan is always false
+inline void check_nan(const decimal32_t value)
+{
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    BOOST_TEST(isnan(value));
+    #else
+    static_cast<void>(value);
+    #endif
+}
+
+#endif
+
 inline void test_overflow_path()
 {
-    const std::string str {"INF"};
+    for (const std::string str : {"INF", "1e97", "-1e999"})
+    {
+        std::size_t idx {42};
 
-    #ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
+        #ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
 
-    BOOST_TEST_THROWS(recover_value<decimal32_t>(str, nullptr), std::out_of_range);
+        BOOST_TEST_THROWS(recover_value<decimal32_t>(str, &idx), std::out_of_range);
 
-    #else
+        #else
 
-    BOOST_TEST(isnan(recover_value<decimal32_t>(str, nullptr)));
+        check_nan(recover_value<decimal32_t>(str, &idx));
 
-    #endif
+        #endif
+
+        BOOST_TEST_EQ(idx, 42U);
+    }
+}
+
+inline void test_underflow_path()
+{
+    std::size_t idx {};
+    BOOST_TEST_EQ(recover_value<decimal32_t>("1e-999x", &idx), decimal32_t{0});
+    BOOST_TEST_EQ(idx, 6U);
 }
 
 inline void test_invalid_path()
 {
     const std::string str {"JUNK"};
+    std::size_t idx {42};
 
     #ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
 
-    BOOST_TEST_THROWS(recover_value<decimal32_t>(str, nullptr), std::invalid_argument);
+    BOOST_TEST_THROWS(recover_value<decimal32_t>(str, &idx), std::invalid_argument);
 
     #else
 
-    BOOST_TEST(isnan(recover_value<decimal32_t>(str, nullptr)));
+    check_nan(recover_value<decimal32_t>(str, &idx));
 
     #endif
+
+    BOOST_TEST_EQ(idx, 42U);
 }
 
 int main()
@@ -116,6 +145,7 @@ int main()
     test<decimal_fast128_t>();
 
     test_overflow_path();
+    test_underflow_path();
     test_invalid_path();
 
     return boost::report_errors();

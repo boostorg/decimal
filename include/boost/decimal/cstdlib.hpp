@@ -68,7 +68,7 @@ inline auto strtod_calculation(const charT* str, charT** endptr, const char* num
     }
 
     TargetDecimalType d {};
-    const auto r {from_chars_general_impl<TargetDecimalType, true>(first, number + str_length, d, chars_format::general)};
+    const auto r {from_chars_general_impl<TargetDecimalType, range_check::overflow>(first, number + str_length, d, chars_format::general)};
     const bool overflow {r.ec == std::errc::result_out_of_range};
     if (overflow || (r && is_underflow(d, first, r.ptr)))
     {
