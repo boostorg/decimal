@@ -70,16 +70,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_dispatch(const char* first, const c
 {
     return boost::decimal::detail::from_chars128(first, last, value, base);
 }
-#endif
 
-#ifdef BOOST_DECIMAL_HAS_INT128
-BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_dispatch(const char* first, const char* last, builtin_uint128_t& value, int base) noexcept -> from_chars_result
-{
-    return boost::decimal::detail::from_chars128(first, last, value, base);
-}
-#endif
-
-#if !defined(BOOST_DECIMAL_DISABLE_CLIB)
 // Takes the significand digits as the parser reads them, so that they are not read twice.
 // A type wider than 64 bits takes them in 64-bit groups of 19 decimal or 15 hex digits
 template <typename Unsigned_Integer>

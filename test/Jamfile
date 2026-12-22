@@ -453,6 +453,7 @@ compile compile_tests/decimal128_fast_compile.cpp
   : <pch>off ;
 compile compile_tests/main_header.cpp
   : <pch>off ;
+compile compile_tests/main_header.cpp : <pch>off <define>BOOST_DECIMAL_DISABLE_CLIB : main_header_disable_clib ;
 compile compile_tests/fenv_compile.cpp
   : <pch>off ;
 compile compile_tests/format_compile.cpp
