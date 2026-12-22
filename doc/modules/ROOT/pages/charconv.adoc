@@ -128,6 +128,8 @@ For example, `decimal32_t` can not hold a magnitude smaller than `1e-101`, so a 
 Because `cohort_preserving_fixed` never yields a positive exponent only the underflow bound applies to it, whereas `cohort_preserving_scientific` may reach either bound.
 Both the excess-precision case above and this out-of-range case return `{last, std::errc::value_too_large}`.
 
+A NaN can have a payload, as in `nan(7)` or `nan7`, which is ignored unless it is all digits and fits the type.
+
 IMPORTANT: If `std::chars_format` is used the function will return a `std::from_chars_result` and if `boost::decimal::chars_format` is used *OR* no format is specified then a `boost::decimal::from_chars_result` will be returned.
 
 [#to_chars]
