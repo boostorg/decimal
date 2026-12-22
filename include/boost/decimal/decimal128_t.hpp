@@ -2165,9 +2165,9 @@ constexpr decimal128_t::decimal128_t(const char* str, std::size_t len)
         return; // LCOV_EXCL_LINE
     }
 
-    // Normally plus signs aren't allowed
+    // Normally plus signs aren't allowed, and a minus sign after one is not legal either
     auto first {str};
-    if (*first == '+')
+    if (*first == '+' && len > 1 && first[1] != '-')
     {
         ++first;
     }

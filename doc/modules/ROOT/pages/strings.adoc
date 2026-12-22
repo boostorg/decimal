@@ -34,7 +34,7 @@ class decimal32_t
 ----
 
 These constructors allow for construction from C-strings, `std::string`, and from `std::string_view` when available.
-They construct the value as though calling `from_chars` without a specified format.
+They construct the value as though calling `from_chars` without a specified format, but accept a leading plus sign.
 If the input string is invalid these constructors will `throw std::runtime_error`.
 If you are using a no exceptions environment instead of throwing the constructor will return a Quiet NAN.
 
