@@ -94,6 +94,8 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_general_impl(const char* first, con
         else
         {
             value = std::numeric_limits<TargetDecimalType>::signaling_NaN();
+            // A hex significand with too many digits has no rounded result, so it is not an overflow
+            r.ec = CheckOverflow ? std::errc::invalid_argument : r.ec;
             errno = static_cast<int>(r.ec);
         }
     }

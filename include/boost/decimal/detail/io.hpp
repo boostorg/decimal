@@ -19,16 +19,19 @@
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <limits>
 #include <ios>
 #include <iostream>
 #include <locale>
-#include <new>
 #include <system_error>
 #include <type_traits>
 #include <string>
 #include <memory>
+#ifdef __GLIBCXX__
+#include <cxxabi.h>
+#endif
 #endif
 
 namespace boost {
@@ -45,6 +48,188 @@ inline auto float_field_format(const std::ios_base::fmtflags flags) noexcept -> 
            float_field == std::ios_base::fixed ? chars_format::fixed : chars_format::general;
 }
 
+template <typename charT>
+constexpr auto is_stream_digit(const charT c) noexcept -> bool
+{
+    return c >= charT{'0'} && c <= charT{'9'};
+}
+
+// Copies the digits from ch on, and leaves the next character in ch. The loop is on its own to have few variables
+template <typename charT, typename traits>
+auto read_digits(std::basic_streambuf<charT, traits>& sb, typename traits::int_type& ch, char* first, const char* const last) -> char*
+{
+    auto c {ch};
+    do
+    {
+        *first++ = static_cast<char>(traits::to_char_type(c));
+        c = sb.snextc();
+    }
+    while (first != last && !traits::eq_int_type(c, traits::eof()) && is_stream_digit(traits::to_char_type(c)));
+    ch = c;
+    return first;
+}
+
+// Tells if the locale converts the ASCII digits to themselves both ways, so that they need no conversion
+template <typename charT>
+auto has_ascii_digits(const std::locale& loc) -> bool
+{
+    const char digits[] {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'};
+    charT wide[sizeof(digits)] {};
+    const auto& facet {std::use_facet<std::ctype<charT>>(loc)};
+    facet.widen(digits, digits + sizeof(digits), wide);
+    return std::equal(digits, digits + sizeof(digits), wide, [&facet](const char a, const charT b) { return static_cast<charT>(a) == b && facet.narrow(b, '\0') == a; });
+}
+
+#ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
+// Sets badbit without the exception that setstate throws for a badbit in the exception mask
+template <typename Stream>
+void set_badbit(Stream& stream)
+{
+    try
+    {
+        stream.setstate(std::ios_base::badbit);
+    }
+    catch (const std::ios_base::failure&)
+    {
+    }
+}
+#endif
+
+// Converts the text to the DecimalType at value. The error is none, result_out_of_range, or invalid_argument with
+// the value 0 for a text that is not a number as a whole. The pointer is always in the text
+template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE DecimalType>
+auto convert_text(const char* first, const char* last, void* value, const chars_format fmt, const bool is_word) -> from_chars_result
+{
+    auto& d {*static_cast<DecimalType*>(value)};
+    const auto r {from_chars_general_impl<DecimalType, true>(first, last, d, fmt)};
+    if ((r || r.ec == std::errc::result_out_of_range) && (r.ptr == last || is_word))
+    {
+        return r;
+    }
+    d = DecimalType{0};
+    return {first, std::errc::invalid_argument};
+}
+
+// Reads a number as num_get does, and gives the state of the stream. In addition, a separator that no digit follows
+// and the text that is not inf or nan stay in the stream. convert is convert_text, so all the types share this code
+template <typename charT, typename traits>
+auto read_decimal(std::basic_istream<charT, traits>& is, void* value,
+                  from_chars_result (*convert)(const char*, const char*, void*, chars_format, bool)) -> std::ios_base::iostate
+{
+    const auto fmt {float_field_format(is.flags())};
+    const auto loc {is.getloc()};
+    const auto& np {std::use_facet<std::numpunct<charT>>(loc)};
+    const auto grouping {np.grouping()};
+    const auto has_separator {!grouping.empty() && grouping[0] > 0 && grouping[0] != CHAR_MAX};
+    const auto separator {np.thousands_sep()};
+    const auto point {np.decimal_point()};
+
+    // The text gets ',' as the separator and '.' as the point, which can be any characters of the stream
+    number_chars number {'.', ',', fmt == chars_format::hex, fmt != chars_format::fixed};
+    auto* sb {is.rdbuf()};
+    // The text of most numbers fits the chunk. A longer text goes into the string, a chunk at a time
+    std::string long_text;
+    char chunk[128];
+    std::size_t size {};
+    auto grouped {false};
+    auto eof {false};
+    auto ch {sb->sgetc()};
+    // After the first digit of a run, the other digits do not change the state of number. In a locale with
+    // a digit as the point or the separator, each digit is on its own
+    const auto digit_runs {!is_stream_digit(point) && !is_stream_digit(separator) &&
+                           (std::is_same<charT, char>::value || has_ascii_digits<charT>(loc))};
+    // The end of the stream gives '\0', which is not part of a number
+    const auto to_text = [&]() -> char
+    {
+        if (traits::eq_int_type(ch, traits::eof()))
+        {
+            eof = true;
+            return '\0';
+        }
+        const auto c {traits::to_char_type(ch)};
+        if (c == point)
+        {
+            return '.';
+        }
+        if (has_separator && c == separator)
+        {
+            return ',';
+        }
+        const auto is_ascii {std::is_same<charT, char>::value || (digit_runs && is_stream_digit(c))};
+        if (is_ascii)
+        {
+            return c == charT{'.'} || c == charT{','} ? '\0' : static_cast<char>(c);
+        }
+        // narrow can give a digit for another character, such as a fullwidth digit
+        const auto narrow {is.narrow(c, '\0')};
+        return narrow == '.' || narrow == ',' || is.widen(narrow) != c ? '\0' : narrow;
+    };
+    for (auto c {to_text()}; number.take(c); c = to_text())
+    {
+        grouped = grouped || c == ',';
+        if (size == sizeof(chunk))
+        {
+            long_text.append(chunk, size);
+            size = 0U;
+        }
+        if (digit_runs && is_stream_digit(traits::to_char_type(ch)) && !number.is_word())
+        {
+            size = static_cast<std::size_t>(read_digits(*sb, ch, chunk + size, chunk + sizeof(chunk)) - chunk);
+        }
+        else
+        {
+            chunk[size++] = c;
+            ch = sb->snextc();
+        }
+    }
+    char* text {chunk};
+    if (!long_text.empty())
+    {
+        long_text.append(chunk, size);
+        text = &long_text[0];
+        size = long_text.size();
+    }
+
+    // A stream that can not take a character back fails, but the value is good
+    auto put_back_ok {true};
+    // Without the character itself, std::cin takes back only one
+    const auto put_back = [&](const charT c)
+    {
+        put_back_ok = put_back_ok && !traits::eq_int_type(sb->sputbackc(c), traits::eof());
+        eof = eof && !put_back_ok;
+    };
+
+    auto grouping_ok {true};
+    if (grouped)
+    {
+        if (text[size - 1U] == ',')
+        {
+            --size;
+            put_back(separator);
+        }
+        grouping_ok = remove_separators(text, size, grouping, ',');
+    }
+
+    // Having a leading + sign is legal in iostream, but not allowed with charconv
+    const auto first {text + (size != 0U && text[0] == '+')};
+    const auto last {text + size};
+    const auto r {convert(first, last, value, fmt, number.is_word())};
+    const auto converted {r.ec != std::errc::invalid_argument};
+    if (!r)
+    {
+        errno = converted ? ERANGE : EINVAL;
+    }
+    // The letters of a text such as nullptr go back too, because they can not belong to a number
+    const auto kept {converted ? r.ptr : number.is_word() ? first + (*first == '-') : last};
+    for (auto p {last}; p != kept; --p)
+    {
+        put_back(std::is_same<charT, char>::value ? static_cast<charT>(p[-1]) : is.widen(p[-1]));
+    }
+
+    return (eof ? std::ios_base::eofbit : std::ios_base::goodbit) |
+           (r && grouping_ok && put_back_ok ? std::ios_base::goodbit : std::ios_base::failbit);
+}
+
 } // namespace detail
 
 // 3.2.10 Formatted input:
@@ -52,84 +237,43 @@ BOOST_DECIMAL_EXPORT template <typename charT, typename traits, BOOST_DECIMAL_DE
 auto operator>>(std::basic_istream<charT, traits>& is, DecimalType& d)
     -> std::enable_if_t<detail::is_decimal_floating_point_v<DecimalType>, std::basic_istream<charT, traits>&>
 {
-    constexpr std::size_t static_buffer_size {1024U};
-
-    std::basic_string<charT, traits> t_buffer;
-    is >> std::ws >> t_buffer;
-
-    const auto t_buffer_len {t_buffer.length()};
-
-    char static_buffer[static_buffer_size] {};
-    std::unique_ptr<char[]> longer_char_buffer {nullptr};
-    char* buffer {static_buffer};
-
-    if (BOOST_DECIMAL_UNLIKELY(t_buffer_len >= static_buffer_size))
-    {
-        longer_char_buffer = std::unique_ptr<char[]>(new(std::nothrow) char[t_buffer_len + 1U]);
-        if (longer_char_buffer.get() == nullptr)
-        {
-            errno = ENOMEM;
-            return is;
-        }
-
-        buffer = longer_char_buffer.get();
-    }
-
-    BOOST_DECIMAL_IF_CONSTEXPR (!std::is_same<charT, char>::value)
-    {
-        auto first {buffer};
-        auto t_first {t_buffer.begin()};
-        auto t_buffer_end {t_buffer.end()};
-
-        while (t_first != t_buffer_end)
-        {
-            *first++ = static_cast<char>(*t_first++);
-        }
-    }
-    else
-    {
-        std::memcpy(buffer, t_buffer.c_str(), t_buffer.size());
-    }
-    buffer[t_buffer_len] = '\0';
-
-    detail::convert_string_to_c_locale(buffer, is.getloc());
-
-    const auto fmt {detail::float_field_format(is.flags())};
-
-    auto first {buffer};
-    if (*first == '+' && *(first + 1) != '-')
-    {
-        // Having a leading + sign is legal in iostream, but not allowed with charconv,
-        // and a minus sign after it is not legal in either
-        ++first;
-    }
-
-    auto r = from_chars(first, buffer + std::strlen(buffer), d, fmt);
-
-    if (BOOST_DECIMAL_UNLIKELY(r.ec == std::errc::not_supported))
-    {
-        d = std::numeric_limits<DecimalType>::signaling_NaN();
-    }
-    else if (static_cast<int>(r.ec) == EINVAL)
+    const typename std::basic_istream<charT, traits>::sentry guard {is};
+    if (!guard)
     {
         errno = EINVAL;
+        return is;
     }
 
-    // Put back unconsumed characters
-    const auto consumed {static_cast<std::size_t>(r.ptr - buffer)};
-    BOOST_DECIMAL_ASSERT(t_buffer_len >= consumed);
-    const auto return_chars {static_cast<std::size_t>(t_buffer_len - consumed)};
-
-    for (std::size_t i {}; i < return_chars; ++i)
+    std::ios_base::iostate state {std::ios_base::goodbit};
+    #ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
+    try
     {
-        is.putback(t_buffer[t_buffer_len - i - 1]);
+        state = detail::read_decimal(is, &d, &detail::convert_text<DecimalType>);
     }
-
-    // The characters go back first, because putback has no effect on a failed stream
-    if (!r)
+    #ifdef __GLIBCXX__
+    catch (const abi::__forced_unwind&)
     {
-        is.setstate(std::ios_base::failbit);
+        // The cancellation of a thread goes on, as in num_get, or glibc ends the program
+        detail::set_badbit(is);
+        throw;
     }
+    #endif
+    catch (...)
+    {
+        // An exception of the stream buffer sets badbit, as in operator<<
+        detail::set_badbit(is);
+        if (is.exceptions() & std::ios_base::badbit)
+        {
+            throw;
+        }
+        return is;
+    }
+    #else
+    state = detail::read_decimal(is, &d, &detail::convert_text<DecimalType>);
+    #endif
+
+    // The value is in place, because setstate can throw
+    is.setstate(state);
 
     return is;
 }

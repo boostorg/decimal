@@ -206,6 +206,7 @@ run github_issue_nexttoward.cpp ;
 run github_issue_nextafter_overflow.cpp ;
 run github_issue_nextafter_overflow.cpp : : : <define>BOOST_DECIMAL_FAST_MATH <pch>off : github_issue_nextafter_overflow_fast_math ;
 run github_issue_locale_end.cpp ;
+run github_issue_istream_chars.cpp ;
 run github_issue_istream_hexfloat.cpp ;
 run github_issue_strtod_length.cpp ;
 run github_issue_strtod_underflow.cpp ;

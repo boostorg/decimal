@@ -8,6 +8,7 @@
 #include <boost/decimal/detail/config.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
+#include <algorithm>
 #include <locale>
 #include <climits>
 #include <cstring>
@@ -25,65 +26,6 @@ inline auto thousands_separator(const std::numpunct<char>& np) noexcept -> char
 {
     const auto separator {np.thousands_sep()};
     return static_cast<unsigned char>(separator) == 0xE2U ? ' ' : separator;
-}
-
-inline void convert_string_to_c_locale(char* buffer, const std::locale& loc) noexcept
-{
-    const std::numpunct<char>& np = std::use_facet<std::numpunct<char>>(loc);
-
-    const auto locale_decimal_point {np.decimal_point()};
-    const auto locale_thousands_sep {thousands_separator(np)};
-    const bool has_grouping {!np.grouping().empty() && np.grouping()[0] > 0};
-
-    // Remove thousands separator if it exists and grouping is enabled
-    if (has_grouping && locale_thousands_sep != '\0')
-    {
-        // Find the decimal point first to know where the integer part ends
-        const auto decimal_pos {std::strchr(buffer, static_cast<int>(locale_decimal_point))};
-        const auto int_end {decimal_pos ? decimal_pos : (buffer + std::strlen(buffer))};
-
-        // Find the start of the number to include skipping sign
-        auto start {buffer};
-        if (*start == '-' || *start == '+')
-        {
-            ++start;
-        }
-
-        // Only remove thousands separators from the integer part
-        auto read {start};
-        auto write {start};
-
-        while (read < int_end)
-        {
-            const auto ch = *read;
-            if (ch != locale_thousands_sep)
-            {
-                *write++ = *read;
-            }
-            ++read;
-        }
-
-        // Copy the rest of the string (decimal point and fractional part)
-        while (*read != '\0')
-        {
-            *write++ = *read++;
-        }
-        *write = '\0';
-    }
-
-    if (locale_decimal_point != '.')
-    {
-        const auto p {std::strchr(buffer, static_cast<int>(locale_decimal_point))};
-        if (p != nullptr)
-        {
-            *p = '.';
-        }
-    }
-}
-
-inline void convert_string_to_c_locale(char* buffer) noexcept
-{
-    convert_string_to_c_locale(buffer, std::locale());
 }
 
 inline auto is_space(const char c) noexcept -> bool
@@ -143,6 +85,12 @@ public:
         }
 
         return false;
+    }
+
+    // Tells if the text is inf or nan and not a number
+    auto is_word() const noexcept -> bool
+    {
+        return word_ != nullptr;
     }
 
 private:
@@ -216,6 +164,40 @@ private:
     bool digit_ {};
     bool paren_ {};
 };
+
+// Removes the separators between the digits of the integer part, and tells if they are where num_put puts them
+inline auto remove_separators(char* text, std::size_t& size, const std::string& grouping, const char separator) noexcept -> bool
+{
+    const std::size_t start {text[0] == '-' || text[0] == '+' ? 1U : 0U};
+    auto integer_end {start};
+    std::size_t digits {};
+    while (integer_end < size && (is_decimal_digit(text[integer_end]) || text[integer_end] == separator))
+    {
+        digits += text[integer_end++] != separator;
+    }
+
+    // Check the groups from the right, as num_get does
+    std::size_t first_group {};
+    const auto expected {count_separators(grouping, digits, first_group)};
+    // A separator after a hex letter is never in the right place
+    auto grouping_ok {std::find(text + integer_end, text + size, separator) == text + size};
+    std::size_t separators {};
+    std::size_t group {};
+    for (auto i {integer_end}; i != start; --i)
+    {
+        if (text[i - 1U] != separator)
+        {
+            ++group;
+            continue;
+        }
+        grouping_ok = grouping_ok && group == group_size(grouping, separators, digits);
+        ++separators;
+        group = 0U;
+    }
+
+    size = static_cast<std::size_t>(std::remove(text, text + size, separator) - text);
+    return grouping_ok && (separators == 0U || separators == expected);
+}
 
 // The length of the characters of str that can belong to a number. Gives the separator if str has one
 // between digits of the integer part, else '\0', and the end of the integer part
