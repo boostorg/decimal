@@ -106,7 +106,7 @@ Unlike built-in binary floating point types the library allows input of non-fini
 
 [source, c++]
 ----
-std::istringstream is("INF");
+std::istringstream is("INF ");
 decimal32_t x;
 is >> x;
 const auto endpos {is.tellg()};
