@@ -52,27 +52,20 @@ BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE int bit_length_margin {8};
 BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE int max_one_word_exp {27};
 
 // Each type below 128 bits has |exp| < bias_v + precision_v, so it never needs the largest compare
-BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE int max_narrow_exp {550};
+BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE int max_narrow_exp {fast_float::max_small_compare_exp};
 
 // The largest |exp| of a decimal value within bit_length_margin of the long double range, as sig is below 2^113
 BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE int max_long_double_exp {
     (std::numeric_limits<long double>::digits - std::numeric_limits<long double>::min_exponent + 113 + bit_length_margin) *
     512 / 1701 + 1};
 
-// Words for an exact compare with |exp| <= max_exp. The integer without a shift is sig or the significand of y, below
-// 2^113, times at most 5^|exp|, and 1189 / 512 > log2(5). The shifted one is within 2^(bit_length_margin + 5) of it.
-constexpr auto exact_compare_words(const int max_exp) noexcept -> std::size_t
-{
-    return static_cast<std::size_t>((113 + 1 + max_exp * 1189 / 512 + bit_length_margin + 5) / 64 + 1);
-}
-
-// The compares take the sizes of the big integer that the conversions to binary use: 24 words, or 200 words
+// The compares take the sizes of the conversions to binary. sig and the significand of y are below 2^113.
 BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE std::size_t long_double_compare_words {
-    exact_compare_words(max_long_double_exp) <= 24U ? 24U : 200U};
+    fast_float::exact_compare_words(113, max_long_double_exp) <= fast_float::small_compare_words
+        ? fast_float::small_compare_words : fast_float::large_compare_words};
 
-static_assert(exact_compare_words(max_narrow_exp) <= 24U &&
-              exact_compare_words(max_long_double_exp) <= long_double_compare_words,
-              "The exact compares need more words");
+static_assert(fast_float::exact_compare_words(113, max_long_double_exp) <= long_double_compare_words,
+              "The exact compare needs more words");
 
 // The sign of y - sig * 10^exp for a value of DecimalType: sig below 2^113 and |exp| below 6300. The magnitudes compare
 // first by their bit lengths. Values within a few binades of each other compare as integers, in 128 bits if exp is small.

@@ -6,6 +6,7 @@
 #define BOOST_DECIMAL_DETAIL_FAST_FLOAT_BIG_UINT_HPP
 
 #include <boost/decimal/detail/config.hpp>
+#include <boost/decimal/detail/countl.hpp>
 #include <boost/decimal/detail/int128.hpp>
 #include <boost/decimal/detail/power_tables.hpp>
 
@@ -25,6 +26,7 @@ class big_uint
 {
     std::uint64_t* words_;
     std::size_t capacity_;
+    // The words in use, at least 1. The top one is not zero, unless the value is zero, which has one word.
     std::size_t size_;
 
 public:
@@ -42,7 +44,7 @@ public:
         return capacity_;
     }
 
-    // A factor of zero would leave words of zero above the value, which compare() reads as a larger value
+    // A factor of zero would leave words of zero above the value
     BOOST_DECIMAL_CXX20_CONSTEXPR auto mul(const std::uint64_t factor) noexcept -> void
     {
         BOOST_DECIMAL_ASSERT(factor != 0U);
@@ -93,7 +95,7 @@ public:
             BOOST_DECIMAL_ASSERT(size_ < capacity());
             words_[size_++] = top;
         }
-        // Zero keeps one word, as compare() takes more words for a larger value
+        // Zero keeps one word
         if (word_shift != 0U && words_[size_ - 1U] != 0U)
         {
             BOOST_DECIMAL_ASSERT(size_ + word_shift <= capacity());
@@ -162,21 +164,43 @@ public:
         return {words_[1], words_[0]};
     }
 
-    // The top word below size_ is not zero, unless the value is
-    constexpr auto compare(const big_uint& other) const noexcept -> int
+    // The sign of this * 2^shift - other: the bit lengths decide, then the top 128 bits, then any bit below them
+    constexpr auto compare_shifted(int128::uint128_t other, const std::int64_t shift) const noexcept -> int
     {
-        if (size_ != other.size_)
+        int128::uint128_t top {words_[size_ - 1U], size_ > 1U ? words_[size_ - 2U] : 0U};
+        if (top.high == 0U || other == 0U)
         {
-            return size_ < other.size_ ? -1 : 1;
+            return static_cast<int>(top.high != 0U) - static_cast<int>(other != 0U);
         }
-        for (std::size_t i {size_}; i > 0U; --i)
+
+        const auto zeros {countl_zero(top.high)};
+        const auto other_zeros {countl_zero(other)};
+        // The shift that makes the bit lengths equal, as a sum with an arbitrary shift can overflow
+        const auto equal_shift {128 - other_zeros - (static_cast<std::int64_t>(size_) * 64 - zeros)};
+        if (shift != equal_shift)
         {
-            if (words_[i - 1U] != other.words_[i - 1U])
-            {
-                return words_[i - 1U] < other.words_[i - 1U] ? -1 : 1;
-            }
+            return shift < equal_shift ? -1 : 1;
         }
-        return 0;
+
+        // The high bits of the third word move into the top 128 bits, and the tail keeps the others. The top 128 bits
+        // hold all of other, so the values are equal only if the tail and the words below it are zero.
+        auto tail {size_ > 2U ? words_[size_ - 3U] : 0U};
+        if (zeros != 0)
+        {
+            top <<= zeros;
+            top.low |= tail >> (64 - zeros);
+            tail <<= zeros;
+        }
+        other <<= other_zeros;
+        if (top != other)
+        {
+            return top < other ? -1 : 1;
+        }
+        for (std::size_t i {3U}; tail == 0U && i < size_; ++i)
+        {
+            tail = words_[size_ - 1U - i];
+        }
+        return tail != 0U ? 1 : 0;
     }
 
 private:
@@ -189,49 +213,51 @@ private:
     }
 };
 
-// The sign of sig * 10^q - m * 2^e, exactly, in two big integers of capacity words each
+// The largest |q| of the small exact compare, and the words of the small and the large one
+BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE int max_small_compare_exp {550};
+BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE std::size_t small_compare_words {24};
+BOOST_DECIMAL_INLINE_CONSTEXPR_VARIABLE std::size_t large_compare_words {200};
+
+// Words for a value of at most the given bits times 5^max_exp, as 1189 / 512 > log2(5)
+constexpr auto exact_compare_words(const int bits, const int max_exp) noexcept -> std::size_t
+{
+    return static_cast<std::size_t>((bits + 1 + max_exp * 1189 / 512) / 64 + 1);
+}
+
+static_assert(exact_compare_words(128, max_small_compare_exp) <= small_compare_words,
+              "The small compare needs more words");
+
+// The sign of sig * 10^q - m * 2^e, for exponents of floating-point values, as q - e must not overflow. The words hold
+// sig * 5^q, or for q < 0 m * 5^-q, which gives the opposite sign. exact_compare_words gives the capacity they need.
 BOOST_DECIMAL_NO_INLINE BOOST_DECIMAL_CXX20_CONSTEXPR auto compare_exact_words(std::uint64_t* value_words,
-                                                                               std::uint64_t* other_words,
                                                                                const std::size_t capacity,
                                                                                const std::int64_t q,
                                                                                const int128::uint128_t sig,
                                                                                const int128::uint128_t m,
                                                                                const std::int64_t e) noexcept -> int
 {
-    big_uint value {value_words, capacity, sig};
-    big_uint other {other_words, capacity, m};
+    // One value chosen from sig and m would go through memory, where GCC loads its two halves with one 16-byte load,
+    // which waits on the 8-byte stores
     if (q >= 0)
     {
+        big_uint value {value_words, capacity, sig};
         value.mul_pow5(q);
+        return value.compare_shifted(m, q - e);
     }
-    else
-    {
-        other.mul_pow5(-q);
-    }
-
-    const auto two_shift {q - e};
-    if (two_shift >= 0)
-    {
-        value.shl(two_shift);
-    }
-    else
-    {
-        other.shl(-two_shift);
-    }
-
-    return value.compare(other);
+    big_uint value {value_words, capacity, m};
+    value.mul_pow5(-q);
+    return -value.compare_shifted(sig, e - q);
 }
 
 // The same with the words on the stack. It is not inline, because it runs only next to a boundary.
-template <std::size_t capacity = 24>
+template <std::size_t capacity = small_compare_words>
 BOOST_DECIMAL_NO_INLINE BOOST_DECIMAL_CXX20_CONSTEXPR auto compare_exact(const std::int64_t q,
                                                                          const int128::uint128_t sig,
                                                                          const int128::uint128_t m,
                                                                          const std::int64_t e) noexcept -> int
 {
     std::uint64_t value_words[capacity];
-    std::uint64_t other_words[capacity];
-    return compare_exact_words(value_words, other_words, capacity, q, sig, m, e);
+    return compare_exact_words(value_words, capacity, q, sig, m, e);
 }
 
 } // namespace fast_float

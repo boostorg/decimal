@@ -74,7 +74,7 @@ void test_equal()
     BOOST_TEST_EQ(nexttoward(std::numeric_limits<decimal32_t>::denorm_min(), 0.0L), "0"_DF);
 }
 
-// A direction of the other sign, and a direction whose exact compare needs the large big integers
+// A direction of the other sign, and a direction whose exact compare needs the large big integer
 void test_far_direction()
 {
     BOOST_TEST_EQ(nexttoward("-1"_DF, 1.0L), "-0.9999999"_DF);
