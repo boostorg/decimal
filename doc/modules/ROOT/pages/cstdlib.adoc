@@ -42,7 +42,7 @@ inline decimal_fast128_t wcstod128f(const wchar_t* str, wchar_t** endptr) noexce
 } //namespace boost
 ----
 
-As in C, these functions skip the whitespace of `isspace` in the C locale, and set `errno` to `ERANGE` when a finite number is too large for the type.
+As in C, these functions skip the whitespace of `isspace` in the C locale, and set `errno` to `ERANGE` when a finite number is too large for the type, or underflows to zero.
 The wide functions stop at the first character that can not be converted to `char`.
 The decimal point and the thousands separator are those of `std::numpunct<char>` in the global locale. The group sizes are not checked, and a space ends the number.
 Without a number, the functions return a NaN, and not zero, and set `errno` to `EINVAL`.

@@ -31,6 +31,23 @@ namespace decimal {
 
 namespace detail {
 
+// Tells if the zero value comes from a number with a nonzero digit
+template <typename TargetDecimalType>
+inline auto is_underflow(const TargetDecimalType& value, const char* str, const char* const last) noexcept -> bool
+{
+    if (value != TargetDecimalType{0})
+    {
+        return false;
+    }
+
+    while (str != last && (*str == '-' || *str == '.' || *str == '0'))
+    {
+        ++str;
+    }
+
+    return str != last && *str >= '1' && *str <= '9';
+}
+
 // 3.8.2
 template <typename TargetDecimalType, typename charT>
 inline auto strtod_calculation(const charT* str, charT** endptr, const char* number, const std::size_t str_length, const std::size_t removed) noexcept -> TargetDecimalType
@@ -53,7 +70,7 @@ inline auto strtod_calculation(const charT* str, charT** endptr, const char* num
     TargetDecimalType d {};
     const auto r {from_chars_general_impl<TargetDecimalType, true>(first, number + str_length, d, chars_format::general)};
     const bool overflow {r.ec == std::errc::result_out_of_range};
-    if (overflow)
+    if (overflow || (r && is_underflow(d, first, r.ptr)))
     {
         errno = ERANGE;
     }
