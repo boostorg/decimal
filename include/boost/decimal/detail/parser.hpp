@@ -96,6 +96,12 @@ struct significand_accumulator
         return static_cast<Unsigned_Integer>(high * static_cast<Unsigned_Integer>(scale) + static_cast<Unsigned_Integer>(low));
     }
 
+    // A function call, because MSVC warns about a constant condition in an if
+    static BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR auto has_two_words() noexcept -> bool
+    {
+        return sizeof(Unsigned_Integer) > sizeof(std::uint64_t);
+    }
+
     // Moves low into high, so that low can take the next group of digits
     BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR void flush(const int base) noexcept
     {
@@ -106,7 +112,7 @@ struct significand_accumulator
 
     BOOST_DECIMAL_FORCE_INLINE BOOST_DECIMAL_CUDA_CONSTEXPR void push(const char c, const int base) noexcept
     {
-        BOOST_DECIMAL_IF_CONSTEXPR (sizeof(Unsigned_Integer) > sizeof(std::uint64_t))
+        BOOST_DECIMAL_IF_CONSTEXPR (has_two_words())
         {
             if (low_digits == (base == 10 ? 19U : 15U))
             {
@@ -135,7 +141,7 @@ struct significand_accumulator
             return false;
         }
 
-        BOOST_DECIMAL_IF_CONSTEXPR (sizeof(Unsigned_Integer) > sizeof(std::uint64_t))
+        BOOST_DECIMAL_IF_CONSTEXPR (has_two_words())
         {
             if (low_digits > 19U - 8U)
             {
@@ -176,7 +182,7 @@ struct significand_accumulator
             return std::errc::result_out_of_range;
         }
 
-        BOOST_DECIMAL_IF_CONSTEXPR (sizeof(Unsigned_Integer) > sizeof(std::uint64_t))
+        BOOST_DECIMAL_IF_CONSTEXPR (has_two_words())
         {
             value = join(base);
         }
