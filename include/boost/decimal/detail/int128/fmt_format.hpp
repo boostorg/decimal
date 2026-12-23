@@ -75,6 +75,8 @@ struct format_spec
 template <typename Iterator>
 constexpr Iterator parse_bounded_number(Iterator it, const Iterator end, int& value, const char* message)
 {
+    static_cast<void>(message); // Unused when exceptions are disabled
+
     while (it != end && *it >= '0' && *it <= '9')
     {
         const auto digit {static_cast<int>(*it - '0')};

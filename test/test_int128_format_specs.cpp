@@ -11,7 +11,8 @@
 #include <boost/decimal/detail/int128/format.hpp>
 #include <boost/core/lightweight_test.hpp>
 
-#ifdef BOOST_DECIMAL_DETAIL_INT128_HAS_FORMAT
+// The rejected specifications are reported by exceptions
+#if defined(BOOST_DECIMAL_DETAIL_INT128_HAS_FORMAT) && !defined(BOOST_DECIMAL_DETAIL_INT128_DISABLE_EXCEPTIONS)
 
 #include <climits>
 #include <cstddef>
