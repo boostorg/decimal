@@ -20,6 +20,7 @@
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
 #include <limits>
+#include <type_traits>
 #endif
 
 namespace boost {
@@ -104,6 +105,9 @@ constexpr auto nextafter_impl(const DecimalType val, const DecimalType direction
 
     return next_value<DecimalType>(sig, exp, is_neg, grow);
 }
+
+template <typename T>
+constexpr bool is_128_bit_decimal_v = std::is_same<T, decimal128_t>::value || std::is_same<T, decimal_fast128_t>::value;
 
 } // namespace detail
 
@@ -203,6 +207,47 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto nexttoward(const T val, const long double dir
 }
 
 #endif // BOOST_DECIMAL_UNSUPPORTED_LONG_DOUBLE
+
+// As the nexttowarddN functions of C23. The two values compare exactly, and only the returned direction converts
+BOOST_DECIMAL_EXPORT
+template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE T1,
+          BOOST_DECIMAL_DECIMAL_FLOATING_TYPE T2>
+constexpr auto nexttoward(const T1 val, const T2 direction) noexcept
+    BOOST_DECIMAL_REQUIRES_TWO_RETURN(detail::is_decimal_floating_point_v, T1, detail::is_128_bit_decimal_v, T2, T1)
+{
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    if (isnan(val))
+    {
+        return val;
+    }
+    #endif
+
+    // Neither value is less if the two are equal or, without fast math, if direction is a NaN. The result is direction
+    // in both cases.
+    const bool up {val < direction};
+    if (!up && !(direction < val))
+    {
+        return static_cast<T1>(direction);
+    }
+
+    #ifndef BOOST_DECIMAL_FAST_MATH
+    if (isinf(val))
+    {
+        return signbit(val) ? -(std::numeric_limits<T1>::max)() : (std::numeric_limits<T1>::max)();
+    }
+    #endif
+
+    const bool is_neg {signbit(val)};
+    int exp {};
+    const auto sig {frexp10(val, &exp)};
+
+    if (sig == 0U)
+    {
+        return up ? std::numeric_limits<T1>::denorm_min() : -std::numeric_limits<T1>::denorm_min();
+    }
+
+    return detail::next_value<T1>(sig, exp, is_neg, up != is_neg);
+}
 
 } //namespace decimal
 } //namespace boost
