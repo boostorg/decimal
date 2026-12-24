@@ -269,6 +269,8 @@ run test_decimal32_stream.cpp ;
 run test_decimal64_fast_basis.cpp ;
 run test_decimal64_fast_stream.cpp ;
 run test_decimal64_stream.cpp ;
+run test_int128_stream_wide_extraction.cpp ;
+run test_int128_stream_extraction_putback.cpp ;
 #run test_decimal128_basis.cpp ;
 run test_decimal_quantum.cpp ;
 run test_downward_rounding.cpp
@@ -299,6 +301,11 @@ run test_float_conversion.cpp : : : <define>BOOST_DECIMAL_SIZE_OPTIMIZED_CONVERS
 run test_fma.cpp ;
 run test_format.cpp ;
 run test_format_fmtlib.cpp ;
+run test_int128_format_width_overflow.cpp ;
+run test_int128_fmt_format_width_overflow.cpp ;
+run test_int128_format_specs.cpp ;
+run test_int128_fmt_format_specs.cpp ;
+run test_int128_format_octal_zero.cpp ;
 run-fail test_fprintf.cpp ;
 run test_frexp_ldexp.cpp ;
 # The tests set the evaluation method before the include, and the pch would hide it
@@ -325,8 +332,11 @@ compile-fail test_illegal_decimal128_implicit_conversions.cpp ;
 compile-fail test_illegal_fast_quantexp.cpp ;
 compile-fail test_illegal_fast_quantize.cpp ;
 compile-fail test_illegal_fast_samequantum.cpp ;
+compile-fail compile_tests/int128_format_dynamic_width_mixed_fail.cpp : [ requires cxx20_hdr_format ] ;
 run test_implicit_integral_conversion.cpp
   : : : <pch>off ;
+run test_int128_rotate_int_min.cpp ;
+compile test_int128_rotate_int_min_cx.cpp ;
 run test_inverse_trig_rounding.cpp ;
 run test_laguerre.cpp ;
 run test_legal_implicit_conversions.cpp ;
@@ -441,6 +451,10 @@ compile compile_tests/main_header.cpp
 compile compile_tests/fenv_compile.cpp
   : <pch>off ;
 compile compile_tests/format_compile.cpp
+  : <pch>off ;
+compile compile_tests/int128_format_specs_compile.cpp
+  : <pch>off ;
+compile compile_tests/int128_fmt_format_specs_compile.cpp
   : <pch>off ;
 compile compile_tests/fwd_compile.cpp
   : <pch>off ;

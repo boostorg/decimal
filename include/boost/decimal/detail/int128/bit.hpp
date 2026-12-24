@@ -98,16 +98,16 @@ BOOST_DECIMAL_DETAIL_INT128_EXPORT BOOST_DECIMAL_DETAIL_INT128_HOST_DEVICE const
 
 BOOST_DECIMAL_DETAIL_INT128_EXPORT BOOST_DECIMAL_DETAIL_INT128_HOST_DEVICE constexpr uint128 rotl(const uint128 x, const int s) noexcept
 {
-    // __builtin_stdc_rotate_left not available
+    // __builtin_stdc_rotate_left not available; negate in unsigned so s == INT_MIN is defined
     constexpr auto mask {127U};
-    return x << (static_cast<unsigned>(s) & mask) | x >> (static_cast<unsigned>(-s) & mask);
+    return x << (static_cast<unsigned>(s) & mask) | x >> ((0U - static_cast<unsigned>(s)) & mask);
 }
 
 BOOST_DECIMAL_DETAIL_INT128_EXPORT BOOST_DECIMAL_DETAIL_INT128_HOST_DEVICE constexpr uint128 rotr(const uint128 x, const int s) noexcept
 {
-    // __builtin_stdc_rotate_right not available
+    // __builtin_stdc_rotate_right not available; negate in unsigned so s == INT_MIN is defined
     constexpr auto mask {127U};
-    return x >> (static_cast<unsigned>(s) & mask) | x << (static_cast<unsigned>(-s) & mask);
+    return x >> (static_cast<unsigned>(s) & mask) | x << ((0U - static_cast<unsigned>(s)) & mask);
 }
 
 namespace impl {
