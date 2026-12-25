@@ -52,6 +52,17 @@ constexpr auto log_center(const fx_wide<N>& r, const std::uint64_t c) noexcept -
     return fx_wide_add(r, d);
 }
 
+// n * c for a small n, with the top N words of c
+template <int N, int M>
+constexpr auto log_mul_small(const fx<M>& c, const std::uint64_t n) noexcept -> fx_wide<N>
+{
+    fx_wide<N> r {};
+    const auto t {fx_top<N>(c)};
+    const auto carry {fx_mul_add(fx_make_span<N>(r.w), fx_make_span(t.w), n)};
+    r.w[N] = carry;
+    return r;
+}
+
 // atanh(z) / z = 1 + t/3 + t^2/5 + ... for t = z^2 < 2^-16. The first term left out is below 2^-67, 2^-132 and
 // 2^-196 for one, two and three words, and the terms from t^4 and t^8 on are below 2^-64 and 2^-128.
 template <int N, std::enable_if_t<(N <= 3), bool> = true>
@@ -282,7 +293,7 @@ constexpr auto log_ratio(const fx<N>& m, const bool neg) noexcept -> fx<N>
 // log(v * 2^n2 * 10^n10) for 1 <= v < 2. Three steps v1 = v * r1 / 2^8, v2 = v1 * r2 / 2^16 and w + 1 = v2 * r3 / 2^24
 // with short r1, r2 and r3 from tables give w < 1.004 * 2^-16, and ln(v) = ln(1 + w) - sum ln(r_i / 2^(8i)).
 template <int N>
-constexpr auto log_wide_of(const fx<N>& v, const int n2, const int n10, const log_base base) noexcept -> fx_wide<N>
+BOOST_DECIMAL_FORCE_INLINE constexpr auto log_value(const fx<N>& v) noexcept -> fx<N>
 {
     // 1 is bit 62 of the top word, and the indexes of the steps are the 4, 4 and 8 bits below it
     constexpr unsigned one_bit {62U};
@@ -302,7 +313,21 @@ constexpr auto log_wide_of(const fx<N>& v, const int n2, const int n10, const lo
     auto w {fx_mul_shr(v2, log_r3(k), 24U)};
     w.w[N - 1] &= ~(UINT64_C(1) << one_bit);
 
-    return log_scale(fx_add(log_steps<N>(i, j, k), log_one_plus(w)), n2, n10, base);
+    return fx_add(log_steps<N>(i, j, k), log_one_plus(w));
+}
+
+// log_value out of line, for more than four words: it returns before log_scale starts, so that the words of the steps
+// are not below those of the scale
+template <int N>
+BOOST_DECIMAL_NO_INLINE constexpr auto log_value_far(const fx<N>& v) noexcept -> fx<N>
+{
+    return log_value(v);
+}
+
+template <int N>
+constexpr auto log_wide_of(const fx<N>& v, const int n2, const int n10, const log_base base) noexcept -> fx_wide<N>
+{
+    return log_scale(fx_is(N > 4) ? log_value_far(v) : log_value(v), n2, n10, base);
 }
 
 // v in [1, 2) with sig = v * 2^b for 0 < sig < 2^127, exact in two words and more, and in one word for sig < 2^63

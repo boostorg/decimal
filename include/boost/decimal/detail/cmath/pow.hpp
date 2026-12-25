@@ -12,8 +12,10 @@
 #include <boost/decimal/detail/check_non_finite.hpp>
 #include <boost/decimal/detail/config.hpp>
 #include <boost/decimal/detail/remove_trailing_zeros.hpp>
+#include <boost/decimal/detail/cmath/fabs.hpp>
 #include <boost/decimal/detail/cmath/log.hpp>
 #include <boost/decimal/detail/cmath/impl/exp_impl.hpp>
+#include <boost/decimal/detail/cmath/impl/raw_coefficient.hpp>
 
 #ifndef BOOST_DECIMAL_BUILD_MODULE
 #include <algorithm>
@@ -704,54 +706,6 @@ constexpr auto pow_near_one(const boost::int128::uint128_t& sig, const int e, co
     return true;
 }
 
-enum class pow_kind { digits, overflow, underflow, above_one, below_one };
-
-// The result as digits * 10^exp10 with scale10 + 1 digits, or the kind of a result beyond them
-template <int words>
-struct pow_parts
-{
-    fx_digits_t<words> digits;
-    int exp10;
-    pow_kind kind;
-};
-
-// 10^t, or 10^-t with neg, for t >= 0 in words + 1 words with the scale of fx. From whole >= bound the result
-// overflows or underflows, and t below 2^-(64 words - 20) cannot change the rounding of 1.
-template <int words, bool Precise = false>
-constexpr auto pow_exp10(const std::uint64_t (&t)[static_cast<std::size_t>(words + 1)], const bool neg, const std::uint64_t bound) noexcept -> pow_parts<words>
-{
-    constexpr int scale10 {fx_scale10(words)};
-    using digits_type = fx_digits_t<words>;
-
-    const std::uint64_t whole {(t[words] << 2U) | (t[words - 1] >> 62U)};
-    if (whole >= bound)
-    {
-        return {0U, 0, neg ? pow_kind::underflow : pow_kind::overflow};
-    }
-    fx<words> f {};
-    bool tiny {whole == 0U && t[0] < (UINT64_C(1) << 18U)};
-    for (int i {}; i < words; ++i)
-    {
-        f.w[i] = t[i];
-        tiny = tiny && (i == 0 || t[i] == 0U);
-    }
-    f.w[words - 1] &= (UINT64_C(1) << 62U) - 1U;
-    if (tiny)
-    {
-        return {0U, 0, neg ? pow_kind::below_one : pow_kind::above_one};
-    }
-
-    auto exp10 {static_cast<int>(whole)};
-    if (neg)
-    {
-        exp10 = -exp10 - 1;
-        f = fx_sub(fx_one<words>(), f);
-    }
-    const auto r10 {exp_detail::exp10_frac<words, Precise>(f)};
-    return {static_cast<digits_type>(fx_scale(pow10(static_cast<boost::int128::uint128_t>(scale10)) << (r10.a + 1U), fx_shr(r10.m, 1U))),
-            exp10 - scale10, pow_kind::digits};
-}
-
 // |y log10(x)| in words + 1 words and its sign, or beyond where it is past the bound of every type
 template <int words>
 struct pow_exponent
@@ -831,13 +785,13 @@ constexpr auto pow_next_to_one(const boost::int128::uint128_t& sig, const int e,
 
 // |x|^y = 10^(y log10(x)) in words, which overflows or underflows from y log10(x) >= bound
 template <int words>
-constexpr auto pow_digits(const pow_exponent<words>& y, const std::uint64_t bound) noexcept -> pow_parts<words>
+constexpr auto pow_digits(const pow_exponent<words>& y, const std::uint64_t bound) noexcept -> exp_detail::exp_digits<words>
 {
     if (y.beyond)
     {
-        return {0U, 0, y.neg ? pow_kind::underflow : pow_kind::overflow};
+        return {0U, 0, y.neg ? exp_detail::exp_kind::underflow : exp_detail::exp_kind::overflow};
     }
-    return pow_exp10<words>(y.t.w, y.neg, bound);
+    return exp_detail::exp10_wide<words>(y.t.w, y.neg, bound);
 }
 
 // The next 64 bits of the fraction below the digits of pow_digits, for the test of a rounding boundary
@@ -981,8 +935,8 @@ constexpr auto pow_try(const boost::int128::uint128_t& sig, const int e, const b
         carry = v.high;
     }
     t = fx_wide_add(t, fx_wide_mul(lg.v, fx_from_decimal<N>(rem, -ey)));
-    const auto r {pow_exp10<N, N == 2>(t.w, neg_y != lg.neg, static_cast<std::uint64_t>(std::numeric_limits<T>::max_exponent10 + p + 1))};
-    if (r.kind != pow_kind::digits)
+    const auto r {exp_detail::exp10_wide<N, N == 2>(t.w, neg_y != lg.neg, static_cast<std::uint64_t>(std::numeric_limits<T>::max_exponent10 + p + 1))};
+    if (r.kind != exp_detail::exp_kind::digits)
     {
         return false;
     }
@@ -1010,8 +964,6 @@ constexpr auto pow_words(const boost::int128::uint128_t& sig, const int e, const
                          const bool neg_y, const bool neg) noexcept -> T
 {
     constexpr int p {std::numeric_limits<T>::digits10};
-    constexpr int scale10 {fx_scale10(words)};
-    using digits_type = fx_digits_t<words>;
 
     BOOST_DECIMAL_IF_CONSTEXPR (fx_is(words > 1))
     {
@@ -1028,27 +980,18 @@ constexpr auto pow_words(const boost::int128::uint128_t& sig, const int e, const
         // A second try in one word from the top words of y, which is below 2^-90 off: 10^y has a relative error below
         // 6.4 + ln(10) units of 2^-62, and the digits 2 more
         const std::uint64_t top[2] {y.t.w[words - 1], y.t.w[words]};
-        const auto r1 {pow_exp10<1>(top, y.neg, bound)};
+        const auto r1 {exp_detail::exp10_wide<1>(top, y.neg, bound)};
         T r {};
-        if (!y.beyond && r1.kind == pow_kind::digits &&
+        if (!y.beyond && r1.kind == exp_detail::exp_kind::digits &&
             fx_try_round_mode(r1.digits, r1.exp10, neg, ((static_cast<boost::int128::uint128_t>(r1.digits) * 11U) >> 62U).low + 2U, r))
         {
             return r;
         }
     }
     const auto r {pow_digits(y, bound)};
-    switch (r.kind)
+    if (r.kind != exp_detail::exp_kind::digits)
     {
-        case pow_kind::overflow:
-            return T {1U, 2 * std::numeric_limits<T>::max_exponent10, neg};
-        case pow_kind::underflow:
-            return T {1U, -2 * std::numeric_limits<T>::max_exponent10, neg};
-        case pow_kind::above_one:
-            return fx_round<T>(static_cast<digits_type>(pow10(static_cast<boost::int128::uint128_t>(scale10))), -scale10, neg);
-        case pow_kind::below_one:
-            return exp_detail::just_below_one<T, digits_type>(scale10, neg);
-        default:
-            break;
+        return exp_detail::exp10_beyond<T, words>(r.kind, neg);
     }
     if (pow_near_boundary<words>(r.digits, p))
     {
@@ -1064,8 +1007,7 @@ constexpr auto pow_words(const boost::int128::uint128_t& sig, const int e, const
         }
         if (y.t.w[words] == 0U && fx_less(f, fx_from_decimal<words>(1U, p + 3)))
         {
-            return y.neg ? exp_detail::just_below_one<T, digits_type>(scale10, neg)
-                         : fx_round<T>(static_cast<digits_type>(pow10(static_cast<boost::int128::uint128_t>(scale10))), -scale10, neg);
+            return exp_detail::exp10_beyond<T, words>(y.neg ? exp_detail::exp_kind::below_one : exp_detail::exp_kind::above_one, neg);
         }
         const auto tx {pow_trim(sig)};
         int exact_exp {};
@@ -1291,11 +1233,16 @@ constexpr auto pow_fixed(const T x, const Sig sy, const int ey, const bool neg_y
     return pow_trimmed(x, static_cast<boost::int128::uint128_t>(ty.trimmed_number), ey + static_cast<int>(ty.number_of_removed_zeros), neg_y);
 }
 
-// True for an odd integer y != 0
+// True for an odd integer y != 0. A coefficient of p + 1 digits from raw bits does not end in 0.
 template <typename T>
 constexpr auto pow_odd(const T y) noexcept -> bool
 {
     int e {};
+    boost::int128::uint128_t raw {};
+    if (raw_coefficient(y, raw, e))
+    {
+        return e == 0 && (raw.low & 1U) != 0U;
+    }
     const auto ty {pow_trim(frexp10(y, &e))};
     return e + static_cast<int>(ty.number_of_removed_zeros) == 0 && (ty.trimmed_number & 1U) != 0U;
 }
@@ -1434,9 +1381,19 @@ constexpr auto pow(const T x, const T a) noexcept
     else if ((fpc_x == FP_NORMAL || fpc_x == FP_SUBNORMAL) && (fpc_a == FP_NORMAL || fpc_a == FP_SUBNORMAL))
     {
         int e_a {};
-        const auto sig_a {frexp10(a, &e_a)};
+        if (BOOST_DECIMAL_UNLIKELY(detail::raw_inexact(a)))
+        {
+            // frexp10 rounds a coefficient of p + 1 digits from raw bits, which can make an integer of a
+            boost::int128::uint128_t raw_a {};
+            detail::raw_coefficient(a, raw_a, e_a);
+            result = detail::pow_detail::pow_fixed(x, raw_a, e_a, signbit(a));
+        }
+        else
+        {
+            const auto sig_a {frexp10(a, &e_a)};
 
-        result = detail::pow_detail::pow_fixed(x, sig_a, e_a, signbit(a));
+            result = detail::pow_detail::pow_fixed(x, sig_a, e_a, signbit(a));
+        }
     }
     else if ((fpc_x == FP_ZERO || fpc_x == FP_INFINITE) && (fpc_a == FP_NORMAL || fpc_a == FP_SUBNORMAL))
     {
