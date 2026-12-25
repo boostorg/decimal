@@ -264,12 +264,14 @@ constexpr auto long_double_max_power10(const int max_exponent) noexcept -> std::
 template <int digits, int min_exponent, int max_exponent>
 BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_long_double_parts(const std::int64_t q, const int128::uint128_t w) noexcept -> long_double_parts
 {
-    // w has at most 39 digits
-    if (w == 0U || q + 39 <= long_double_min_power10(digits, min_exponent))
+    // w has at most 39 digits. The result can be finite and not zero only for min_q < q <= max_q.
+    constexpr auto min_q {long_double_min_power10(digits, min_exponent) - 39};
+    constexpr auto max_q {long_double_max_power10(max_exponent)};
+    if (w == 0U || q <= min_q)
     {
         return {0U, 0, false};
     }
-    if (q > long_double_max_power10(max_exponent))
+    if (q > max_q)
     {
         return {0U, 0, true};
     }
@@ -320,10 +322,14 @@ BOOST_DECIMAL_CXX20_CONSTEXPR auto compute_long_double_parts(const std::int64_t 
     exponent += shift;
 
     // Else w * 10^q is next to boundary * 2^exponent, as an exact value always is, and an exact compare decides.
-    // For most q, both sides fit in the 24 words of the default big integer, which costs less to clear and compare.
+    // The small compare takes less stack than the large one.
+    static_assert(exact_compare_words(128, static_cast<int>(-min_q)) <= large_compare_words &&
+                  exact_compare_words(128, static_cast<int>(max_q)) <= large_compare_words,
+                  "The large compare needs more words");
     const auto boundary {(bits >> static_cast<unsigned>(shift)) + (dropped > (mask.low >> 1U) ? 1U : 0U)};
-    const auto short_form {3 * (q < 0 ? -q : q) + (q > exponent ? q - exponent : exponent - q) <= 1300};
-    const auto order {short_form ? compare_exact(q, w, boundary, exponent) : compare_exact<200>(q, w, boundary, exponent)};
+    const auto use_small_compare {q >= -max_small_compare_exp && q <= max_small_compare_exp};
+    const auto order {use_small_compare ? compare_exact(q, w, boundary, exponent)
+                                        : compare_exact<large_compare_words>(q, w, boundary, exponent)};
     return round_long_double_parts<digits, min_exponent, max_exponent>(order < 0 ? boundary - 1U : boundary, exponent, order != 0);
 }
 

@@ -90,6 +90,20 @@ void test_wide()
     BOOST_TEST_WITH(static_cast<long double>("-6.489884414031349728144312857682782e895"_DL),
                     -6.489884414031349728144312857682782e895L, same_value {});
 
+    // The same in the small exact compare, and on both sides of its limit of 550
+    BOOST_TEST_WITH(static_cast<long double>("68078481855894044751e223"_DL),
+                    68078481855894044751e223L, same_value {});
+    BOOST_TEST_WITH(static_cast<long double>("19618320296773500946e-223"_DL),
+                    19618320296773500946e-223L, same_value {});
+    BOOST_TEST_WITH(static_cast<long double>("44040417118865137331e550"_DL),
+                    44040417118865137331e550L, same_value {});
+    BOOST_TEST_WITH(static_cast<long double>("18550213088002496295e551"_DL),
+                    18550213088002496295e551L, same_value {});
+    BOOST_TEST_WITH(static_cast<long double>("39871492486635618477e-550"_DL),
+                    39871492486635618477e-550L, same_value {});
+    BOOST_TEST_WITH(static_cast<long double>("24180030129360993535e-551"_DL),
+                    24180030129360993535e-551L, same_value {});
+
     // Each power of ten is 10 times the one before it, to a few units in the last place
     auto previous {static_cast<long double>(decimal128_t {1, -4901})};
     for (int exponent {-4900}; exponent <= 4900; ++exponent)

@@ -432,22 +432,51 @@ void test_big_integer()
 {
     using namespace boost::decimal::detail::fast_float;
 
-    // Different numbers of words, and a shift past all the words
+    // Different bit lengths, and a shift past all the words
     BOOST_TEST_EQ(compare_exact(0, 1U, boost::int128::uint128_t {1U, 0U}, 0), -1);
     BOOST_TEST_EQ(compare_exact(0, boost::int128::uint128_t {1U, 0U}, 1U, 0), 1);
     std::uint64_t words[4] {};
     big_uint value {words, 4U, boost::int128::uint128_t {1U}};
     BOOST_TEST(value.shr(128));
 
-    // Zero shifted left is still zero
-    std::uint64_t zero_words[4] {};
-    big_uint zero {zero_words, 4U, boost::int128::uint128_t {0U}};
-    zero.shl(64);
-    std::uint64_t other_words[4] {};
-    BOOST_TEST_EQ(zero.compare(big_uint {other_words, 4U, boost::int128::uint128_t {0U}}), 0);
+    // The shift left the value zero
+    BOOST_TEST_EQ(value.compare_shifted(0U, 0), 0);
+    BOOST_TEST_EQ(value.compare_shifted(1U, 0), -1);
+
+    // Zero keeps one word in a shift left, also when the shift is larger than the capacity
+    std::uint64_t zero_words[2] {};
+    big_uint zero {zero_words, 2U, boost::int128::uint128_t {0U}};
+    zero.shl(128);
+    BOOST_TEST_EQ(zero.compare_shifted(0U, 0), 0);
+
+    // Three words, with no alignment shift: only the third word is below the top 128 bits
+    std::uint64_t high_words[3] {};
+    big_uint high {high_words, 3U, boost::int128::uint128_t {UINT64_C(1) << 63U, 6U}};
+    high.shl(64);
+    BOOST_TEST_EQ(high.compare_shifted({UINT64_C(1) << 63U, 6U}, -64), 0);
+    high_words[0] = 1U;
+    BOOST_TEST_EQ(high.compare_shifted({UINT64_C(1) << 63U, 6U}, -64), 1);
+    BOOST_TEST_EQ(high.compare_shifted({UINT64_C(1) << 63U, 7U}, -64), -1);
+
+    // A shift of 63: the high 63 bits of the third word move into the top 128 bits, and its lowest bit stays below
+    std::uint64_t low_words[3] {};
+    big_uint low {low_words, 3U, boost::int128::uint128_t {1U, 0U}};
+    low.shl(64);
+    low_words[0] = 2U;
+    BOOST_TEST_EQ(low.compare_shifted({UINT64_C(1) << 63U, 0U}, -1), 1);
+    BOOST_TEST_EQ(low.compare_shifted({UINT64_C(1) << 63U, 1U}, -1), 0);
+    BOOST_TEST_EQ(low.compare_shifted({UINT64_C(1) << 63U, 2U}, -1), -1);
+    low_words[0] = 3U;
+    BOOST_TEST_EQ(low.compare_shifted({UINT64_C(1) << 63U, 1U}, -1), 1);
+    BOOST_TEST_EQ(low.compare_shifted({UINT64_C(1) << 63U, 2U}, -1), -1);
+
+    // No shift overflows
+    BOOST_TEST_EQ(value.compare_shifted(1U, INT64_MAX), -1);
+    BOOST_TEST_EQ(low.compare_shifted(1U, INT64_MAX), 1);
+    BOOST_TEST_EQ(low.compare_shifted(1U, INT64_MIN), -1);
 
     // The compare writes each word before it reads it, so words that start as all ones give the same signs. Equal
-    // values read every word.
+    // values read every word in use.
     struct exact_case
     {
         boost::int128::uint128_t sig;
@@ -463,19 +492,115 @@ void test_big_integer()
                               {1U, 1U, 0, 0, 0}, {{UINT64_MAX, 3U}, 1U, 350, 1300, -1},
                               {1U, {UINT64_MAX, 1U}, -350, -1300, 1}, {{64U, 0U}, 1U, 0, 70, 0},
                               {{64U, 1U}, 1U, 0, 70, 1}, {1U, {64U, 0U}, 0, -70, 0}, {{125U, 0U}, 1U, -3, 61, 0},
-                              {1U, {125U, 0U}, 3, -61, 0}};
+                              {1U, {125U, 0U}, 3, -61, 0},
+                              // The top 128 bits are equal, and only the lowest word of the big integer differs
+                              {{UINT64_C(0x974D84CDC35EBD3D), UINT64_C(0x72C52146F5FF0027)},
+                               {UINT64_C(0x9A43E01F4CA4415D), UINT64_C(0xB8E09226B9799164)}, 56, 186, 1},
+                              {{UINT64_C(0x9A43E01F4CA4415D), UINT64_C(0xB8E09226B9799164)},
+                               {UINT64_C(0x974D84CDC35EBD3D), UINT64_C(0x72C52146F5FF0027)}, -56, -186, -1},
+                              // The same with three and four words, and with a zero word below the word that decides
+                              {1U, {UINT64_C(0x9F4F2726179A2245), UINT64_C(0x01D762422C946590)}, 60, 72, 1},
+                              {1U, {UINT64_C(0xD2D80DB02AABD62B), UINT64_C(0xF50A3FA490C30190)}, 83, 148, 1},
+                              {{1U, 0U}, {UINT64_C(0xD2D80DB02AABD62B), UINT64_C(0xF50A3FA490C30190)}, 83, 212, 1},
+                              // 2^127 * 10^55 == 5^55 * 2^182, and the lower words are zero
+                              {{UINT64_C(1) << 63U, 0U},
+                               {UINT64_C(0xD0CF4B50CFE20765), UINT64_C(0xFFF4B4E3F741CF6D)}, 55, 182, 0},
+                              {{UINT64_C(0xD0CF4B50CFE20765), UINT64_C(0xFFF4B4E3F741CF6D)},
+                               {UINT64_C(1) << 63U, 0U}, -55, -182, 0},
+                              // A zero side, a set top bit, equal bit lengths, and shifts far past the capacity
+                              {1U, 0U, 0, 0, 1}, {0U, 1U, -1, 0, -1}, {1U, 0U, 0, 1, 1}, {0U, 1U, 0, -1, -1},
+                              {{UINT64_C(1) << 63U, 0U}, 1U, 0, 127, 0},
+                              {{64U, 0U}, 3U, 0, 69, -1}, {3U, {64U, 0U}, 0, -69, 1},
+                              {1U, 1U, 0, -100000, 1}, {1U, 1U, 0, 100000, -1},
+                              // The largest values that the conversion to long double gives to the small compare
+                              {{UINT64_MAX, UINT64_MAX}, 1U, max_small_compare_exp, 0, 1},
+                              {1U, {UINT64_MAX, UINT64_MAX}, -max_small_compare_exp, 0, -1}};
     for (const auto& c : cases)
     {
-        std::uint64_t value_words[24];
-        std::uint64_t other_words_24[24];
-        for (std::size_t i {}; i < 24U; ++i)
+        std::uint64_t value_words[small_compare_words];
+        for (std::size_t i {}; i < small_compare_words; ++i)
         {
             value_words[i] = UINT64_MAX;
-            other_words_24[i] = UINT64_MAX;
         }
-        BOOST_TEST_EQ(compare_exact_words(value_words, other_words_24, 24U, c.q, c.sig, c.m, c.e), c.sign);
-        BOOST_TEST_EQ(compare_exact(c.q, c.sig, c.m, c.e), c.sign);
+        const auto sign {compare_exact_words(value_words, small_compare_words, c.q, c.sig, c.m, c.e)};
+        const bool words_pass {BOOST_TEST_EQ(sign, c.sign)};
+        const bool stack_pass {BOOST_TEST_EQ(compare_exact(c.q, c.sig, c.m, c.e), c.sign)};
+        if (!words_pass || !stack_pass)
+        {
+            std::cerr << "Case " << (&c - cases) << std::endl;
+        }
     }
+
+    // The largest powers of ten that the conversion to long double gives to the large compare
+    BOOST_TEST_EQ(compare_exact<large_compare_words>(4932, {UINT64_MAX, UINT64_MAX}, 1U, 0), 1);
+    BOOST_TEST_EQ(compare_exact<large_compare_words>(-5004, 1U, {UINT64_MAX, UINT64_MAX}, 0), -1);
+
+    // Constant evaluation finds a read of a word without a value and a shift that is not valid
+    #ifdef BOOST_DECIMAL_HAS_CONSTEXPR_BITCAST
+    static_assert(compare_exact(83, 1U, {UINT64_C(0xD2D80DB02AABD62B), UINT64_C(0xF50A3FA490C30190)}, 148) == 1, "Tail");
+    static_assert(compare_exact(-3, {125U, 0U}, 1U, 61) == 0, "Equal");
+    static_assert(compare_exact<large_compare_words>(max_small_compare_exp + 1, 1U, {UINT64_MAX, UINT64_MAX}, 0) == 1,
+                  "Large");
+    static_assert(compare_exact<large_compare_words>(-max_small_compare_exp - 1, 1U, {UINT64_MAX, UINT64_MAX}, 0) == -1,
+                  "Large");
+    #endif
+}
+
+// The 113 bits of binary128 on each host, next to a halfway point and on both sides of the limit of the small compare,
+// so the exact compare decides. The expected bits are from exact rational arithmetic, rounded half to even.
+void test_binary128_parts()
+{
+    using namespace boost::decimal::detail::fast_float;
+
+    // To find a new value, look much nearer to a halfway point than about 2^-13 units in the last place. The continued
+    // fraction of 10^q / 2^n gives such values, where 2^n is one unit in the last place of the result.
+    static_assert(max_small_compare_exp == 550, "Choose new values on both sides of the limit");
+
+    struct halfway_case
+    {
+        boost::int128::uint128_t sig;
+        boost::int128::uint128_t mantissa;
+        std::int64_t q;
+        std::int64_t exponent;
+    };
+    const halfway_case cases[] {
+        // Just above the halfway point
+        {{UINT64_C(0x280161C233B9), UINT64_C(0xB454455BFC461FDC)}, // 811405867130409089372284212617180e550
+         {UINT64_C(0x14DBD18197F1C), UINT64_C(0x090BBCC354A59F6D)}, 550, 1824},
+        {{UINT64_C(0xD858577AB6A), UINT64_C(0xB7722B65D31415FA)}, // 274249976639840887564362960868858e551
+         {UINT64_C(0x11A00F958E5F9), UINT64_C(0xEDB702BC1190479F)}, 551, 1826},
+        {{UINT64_C(0xB1C6A6633E0A), UINT64_C(0xF2481737C57FCC5B)}, // 3605725170512445136620020693978203e-550
+         {UINT64_C(0x154F61ABE84EA), UINT64_C(0x61297538384D61DC)}, -550, -1828},
+        {{UINT64_C(0xA9DD70959FE), UINT64_C(0xCCB209FF1E67B8FA)}, // 215329468133691010795938886695162e-551
+         {UINT64_C(0x104A184F4C867), UINT64_C(0xB0D10D370DCA3E47)}, -551, -1835},
+        // Just below it
+        {{UINT64_C(0x137BE871346B1), UINT64_C(0x5A176D0144C2E75E)}, // 6322924541393133399531762514847582e550
+         {UINT64_C(0x14515A72260A4), UINT64_C(0x0137E1698C7ED25D)}, 550, 1827},
+        {{UINT64_C(0xD778B700D7AA), UINT64_C(0xB4FACA3555358A17)}, // 4370282081062075949074966696528407e551
+         {UINT64_C(0x118DD7A7DD188), UINT64_C(0xBE78BCE22CE5DF47)}, 551, 1830},
+        {{UINT64_C(0x13C8BDA183B36), UINT64_C(0x3A4172CE8138F263)}, // 6420321646369391265300764536926819e-550
+         {UINT64_C(0x12F8E6CA02466), UINT64_C(0xD8892B5B51702F88)}, -550, -1827},
+        {{UINT64_C(0x18FF3B7235CBA), UINT64_C(0xAC4D06CFA72A1EF9)}, // 8111990553855084952258736191839993e-551
+         {UINT64_C(0x132D4DD9AFEEB), UINT64_C(0x0C5BAC04192ADF77)}, -551, -1830}
+    };
+    for (const auto& c : cases)
+    {
+        const auto parts {compute_long_double_parts<113, -16381, 16384>(c.q, c.sig)};
+        const bool same_mantissa {BOOST_TEST_EQ(parts.mantissa, c.mantissa)};
+        const bool same_exponent {BOOST_TEST_EQ(parts.exponent, c.exponent)};
+        const bool finite {BOOST_TEST(!parts.infinite)};
+        if (!same_mantissa || !same_exponent || !finite)
+        {
+            std::cerr << "Case " << (&c - cases) << std::endl;
+        }
+    }
+
+    // No exponent overflows
+    const auto smallest {compute_long_double_parts<113, -16381, 16384>(INT64_MIN, 1U)};
+    BOOST_TEST(smallest.mantissa == 0U && !smallest.infinite);
+    BOOST_TEST((compute_long_double_parts<113, -16381, 16384>(INT64_MAX, 1U).infinite));
+    const auto zero {compute_long_double_parts<113, -16381, 16384>(INT64_MAX, 0U)};
+    BOOST_TEST(zero.mantissa == 0U && !zero.infinite);
 }
 
 void test_static_member()
@@ -1038,6 +1163,7 @@ int main()
     test_x87_shortest();
     test_static_member();
     test_big_integer();
+    test_binary128_parts();
     test_subnormal_result();
 
     #if defined(BOOST_DECIMAL_HAS_FLOAT128) && (!defined(__clang_major__) || __clang_major__ >= 13)
