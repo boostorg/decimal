@@ -127,6 +127,12 @@ A cohort member whose exponent is out of range would otherwise be silently round
 For example, `decimal32_t` can not hold a magnitude smaller than `1e-101`, so a `cohort_preserving_fixed` input such as `0.000...03` that falls below that limit is rejected rather than parsed as zero.
 Because `cohort_preserving_fixed` never yields a positive exponent only the underflow bound applies to it, whereas `cohort_preserving_scientific` may reach either bound.
 Both the excess-precision case above and this out-of-range case return `{last, std::errc::value_too_large}`.
+A zero gets the nearest exponent instead.
+
+A NaN can have a payload, as in `nan(7)` or `nan7`, which is ignored unless it is all digits and fits the type.
+An overflow, or an underflow to zero, gives `std::errc::result_out_of_range`. An error does not change the value or `errno`.
+Both functions round in the current rounding mode.
+The exponent of the hex format is a power of ten, so `1p+2` is 100. More than 16 hex digits, or 32 for the 128-bit types, give `std::errc::result_out_of_range`.
 
 IMPORTANT: If `std::chars_format` is used the function will return a `std::from_chars_result` and if `boost::decimal::chars_format` is used *OR* no format is specified then a `boost::decimal::from_chars_result` will be returned.
 

@@ -34,8 +34,10 @@ class decimal32_t
 ----
 
 These constructors allow for construction from C-strings, `std::string`, and from `std::string_view` when available.
-They construct the value as though calling `from_chars` without a specified format.
-If the input string is invalid these constructors will `throw std::runtime_error`.
+They construct the value as though calling `from_chars` without a specified format, but accept a leading plus sign.
+The characters after the number are ignored.
+A number out of range gives the rounded result.
+If the input string does not start with a number these constructors will `throw std::runtime_error`.
 If you are using a no exceptions environment instead of throwing the constructor will return a Quiet NAN.
 
 == Conversions from `std::string`
@@ -63,14 +65,15 @@ inline auto stod128f(const std::string& str, std::size_t* idx = nullptr) -> deci
 } // namespace boost
 ----
 
-Attempts conversion of `str` to the decimal type specified as if with `from_chars(str, idx)` subject to:
+Attempts conversion of `str` to the decimal type specified as if with `from_chars` subject to:
 
 . Overflow throws `std::out_of_range` or in a no exceptions environment returns `std::numeric_limits<DecimalType>::signaling_NaN()` with unset value of `idx`.
 An infinity of either sign in `str`, such as `"INF"` or `"-inf"`, is an overflow too. This is different from `std::stod`, which returns an infinity.
+An underflow to zero is not an error.
 
-. If the string can not be converted into a decimal value throws `std::out_of_range` or in a no exceptions environment returns `std::numeric_limits<DecimalType>::signaling_NaN()` with unset value of `idx`.
+. If the string can not be converted into a decimal value throws `std::invalid_argument` or in a no exceptions environment returns `std::numeric_limits<DecimalType>::signaling_NaN()` with unset value of `idx`.
 
-The returned value `idx` is the number of characters.
+On success, `*idx` is the number of characters read.
 
 == `to_string`
 

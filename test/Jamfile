@@ -205,6 +205,20 @@ run github_issue_nextafter.cpp ;
 run github_issue_nexttoward.cpp ;
 run github_issue_nextafter_overflow.cpp ;
 run github_issue_nextafter_overflow.cpp : : : <define>BOOST_DECIMAL_FAST_MATH <pch>off : github_issue_nextafter_overflow_fast_math ;
+run github_issue_locale_end.cpp ;
+run github_issue_istream_chars.cpp ;
+run github_issue_istream_chars.cpp : : : <define>BOOST_DECIMAL_FAST_MATH <pch>off : github_issue_istream_chars_fast_math ;
+run github_issue_istream_hexfloat.cpp ;
+run github_issue_stream_cancel.cpp : : : <threading>multi ;
+run github_issue_strtod_length.cpp ;
+run github_issue_strtod_underflow.cpp ;
+run github_issue_nan_payload.cpp ;
+run github_issue_ctor_plus_minus.cpp ;
+run github_issue_format_fill_brace.cpp ;
+run github_issue_format_precision_digits.cpp ;
+run github_issue_cstdio_no_values.cpp ;
+run github_issue_from_chars_range.cpp ;
+run github_issue_from_chars_range.cpp : : : <define>BOOST_DECIMAL_FAST_MATH <pch>off : github_issue_from_chars_range_fast_math ;
 
 run link_1.cpp link_2.cpp link_3.cpp ;
 run quick.cpp ;
@@ -448,6 +462,7 @@ compile compile_tests/decimal128_fast_compile.cpp
   : <pch>off ;
 compile compile_tests/main_header.cpp
   : <pch>off ;
+compile compile_tests/main_header.cpp : <pch>off <define>BOOST_DECIMAL_DISABLE_CLIB : main_header_disable_clib ;
 compile compile_tests/fenv_compile.cpp
   : <pch>off ;
 compile compile_tests/format_compile.cpp

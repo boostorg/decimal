@@ -17,9 +17,7 @@ void check_long(const std::string& literal)
 {
     std::string plain {literal};
     plain.erase(std::remove(plain.begin(), plain.end(), '\''), plain.end());
-    T expected {};
-    BOOST_TEST(from_chars(plain.data(), plain.data() + plain.size(), expected));
-    BOOST_TEST_EQ(detail::from_literal<T>(literal.c_str()), expected);
+    BOOST_TEST_EQ(detail::from_literal<T>(literal.c_str()), strtod<T>(plain.c_str(), nullptr));
 }
 
 template <typename T>

@@ -27,7 +27,7 @@ namespace detail {
 
 template <typename TargetDecimalType, bool is_snan>
 constexpr auto nan_impl(const char* arg) noexcept
-    BOOST_DECIMAL_REQUIRES(detail::is_fast_type_v, TargetDecimalType)
+    BOOST_DECIMAL_REQUIRES(detail::is_decimal_floating_point_v, TargetDecimalType)
 {
     using sig_type = typename TargetDecimalType::significand_type;
 
@@ -35,31 +35,10 @@ constexpr auto nan_impl(const char* arg) noexcept
                                                     std::numeric_limits<TargetDecimalType>::quiet_NaN()};
 
     sig_type payload_value {};
-    const auto r {from_chars_integer_impl<sig_type, sig_type>(arg, arg + detail::strlen(arg), payload_value, 10)};
+    const auto last {arg + detail::strlen(arg)};
+    const auto r {from_chars_integer_impl<sig_type, sig_type>(arg, last, payload_value, 10)};
 
-    if (!r)
-    {
-        return nan_type;
-    }
-    else
-    {
-        return write_payload<TargetDecimalType, is_snan>(payload_value);
-    }
-}
-
-template <typename TargetDecimalType, bool is_snan>
-constexpr auto nan_impl(const char* arg) noexcept
-    BOOST_DECIMAL_REQUIRES(detail::is_ieee_type_v, TargetDecimalType)
-{
-    using sig_type = typename TargetDecimalType::significand_type;
-
-    constexpr TargetDecimalType nan_type {is_snan ? std::numeric_limits<TargetDecimalType>::signaling_NaN() :
-                                                    std::numeric_limits<TargetDecimalType>::quiet_NaN()};
-
-    sig_type payload_value {};
-    const auto r {from_chars_integer_impl<sig_type, sig_type>(arg, arg + detail::strlen(arg), payload_value, 10)};
-
-    if (!r)
+    if (!r || r.ptr != last)
     {
         return nan_type;
     }

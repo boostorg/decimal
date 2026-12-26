@@ -33,7 +33,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto write_payload(typename TargetDecimalType::sign
     constexpr sig_type max_payload_value {(static_cast<sig_type>(1) << significand_field_bits) - 1U};
 
     TargetDecimalType return_value {nan_type};
-    if (payload_value < max_payload_value)
+    if (payload_value <= max_payload_value)
     {
         return_value.significand_ |= payload_value;
     }
@@ -56,7 +56,7 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto write_payload(typename TargetDecimalType::sign
     constexpr sig_type max_payload_value {(static_cast<sig_type>(1) << significand_field_bits) - 1U};
 
     auto return_value {nan_type.bits_};
-    if (payload_value < max_payload_value)
+    if (payload_value <= max_payload_value)
     {
         return_value = payload_value | return_value;
     }

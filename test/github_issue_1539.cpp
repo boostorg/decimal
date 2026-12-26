@@ -91,7 +91,7 @@ void test_strtod()
     }
 }
 
-// operator>> sets failbit when it can not read a value, and reads a long token in full
+// operator>> sets failbit when it can not read a value or the value overflows, and reads a long token in full
 template <typename T>
 void test_stream()
 {
@@ -110,7 +110,7 @@ void test_stream()
         std::istringstream is {text};
         T value {};
         is >> value;
-        BOOST_TEST(!is.fail());
+        BOOST_TEST_EQ(is.fail(), value == std::numeric_limits<T>::infinity());
         BOOST_TEST_EQ(value, T(1, static_cast<int>(len - 1U)));
     }
 }

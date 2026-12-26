@@ -5,11 +5,15 @@
 #ifndef BOOST_DECIMAL_DETAIL_LOCALE_CONVERSION_HPP
 #define BOOST_DECIMAL_DETAIL_LOCALE_CONVERSION_HPP
 
+#include <boost/decimal/detail/config.hpp>
+
 #ifndef BOOST_DECIMAL_BUILD_MODULE
+#include <algorithm>
 #include <locale>
 #include <climits>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #endif
 
 namespace boost {
@@ -24,63 +28,9 @@ inline auto thousands_separator(const std::numpunct<char>& np) noexcept -> char
     return static_cast<unsigned char>(separator) == 0xE2U ? ' ' : separator;
 }
 
-inline void convert_string_to_c_locale(char* buffer, const std::locale& loc) noexcept
+inline auto is_space(const char c) noexcept -> bool
 {
-    const std::numpunct<char>& np = std::use_facet<std::numpunct<char>>(loc);
-
-    const auto locale_decimal_point {np.decimal_point()};
-    const auto locale_thousands_sep {thousands_separator(np)};
-    const bool has_grouping {!np.grouping().empty() && np.grouping()[0] > 0};
-
-    // Remove thousands separator if it exists and grouping is enabled
-    if (has_grouping && locale_thousands_sep != '\0')
-    {
-        // Find the decimal point first to know where the integer part ends
-        const auto decimal_pos {std::strchr(buffer, static_cast<int>(locale_decimal_point))};
-        const auto int_end {decimal_pos ? decimal_pos : (buffer + std::strlen(buffer))};
-
-        // Find the start of the number to include skipping sign
-        auto start {buffer};
-        if (*start == '-' || *start == '+')
-        {
-            ++start;
-        }
-
-        // Only remove thousands separators from the integer part
-        auto read {start};
-        auto write {start};
-
-        while (read < int_end)
-        {
-            const auto ch = *read;
-            if (ch != locale_thousands_sep)
-            {
-                *write++ = *read;
-            }
-            ++read;
-        }
-
-        // Copy the rest of the string (decimal point and fractional part)
-        while (*read != '\0')
-        {
-            *write++ = *read++;
-        }
-        *write = '\0';
-    }
-
-    if (locale_decimal_point != '.')
-    {
-        const auto p {std::strchr(buffer, static_cast<int>(locale_decimal_point))};
-        if (p != nullptr)
-        {
-            *p = '.';
-        }
-    }
-}
-
-inline void convert_string_to_c_locale(char* buffer) noexcept
-{
-    convert_string_to_c_locale(buffer, std::locale());
+    return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
 // The grouping of num_put: group i counts from the right, the last size repeats, and a size of
@@ -91,7 +41,7 @@ inline auto group_size(const std::string& grouping, const std::size_t i, const s
     return g > 0 && g != CHAR_MAX ? static_cast<std::size_t>(g) : digits;
 }
 
-// The number of separators between digits integer digits, and the size of the leftmost group
+// The number of separators between the integer digits, and the size of the leftmost group
 inline auto count_separators(const std::string& grouping, const std::size_t digits, std::size_t& first_group) noexcept -> std::size_t
 {
     std::size_t separators {};
@@ -103,6 +53,234 @@ inline auto count_separators(const std::string& grouping, const std::size_t digi
     }
 
     return separators;
+}
+
+inline auto is_decimal_digit(const char c) noexcept -> bool
+{
+    return c >= '0' && c <= '9';
+}
+
+// Takes the characters that can belong to a number, one at a time. The text can end with characters
+// that the value does not use, such as "e+", the "," of "1," or a NaN payload without ")"
+class number_chars
+{
+public:
+    number_chars(const char point, const char separator, const bool hex, const bool exponent) noexcept
+        : point_ {point}, separator_ {separator}, hex_ {hex}, exponent_allowed_ {exponent} {}
+
+    BOOST_DECIMAL_FORCE_INLINE auto take(const char c) noexcept -> bool
+    {
+        if (word_ == nullptr && is_decimal_digit(c))
+        {
+            digit_ = digit_ || !exponent_;
+            last_ = c;
+            return true;
+        }
+
+        const auto lower {static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c)};
+        if (word_ != nullptr ? take_word(c, lower) : take_numeric(c, lower))
+        {
+            last_ = lower;
+            return true;
+        }
+
+        return false;
+    }
+
+    // Tells if the text is inf or nan and not a number
+    auto is_word() const noexcept -> bool
+    {
+        return word_ != nullptr;
+    }
+
+private:
+    // inf, infinity, nan and snan, and a payload of digits or in parentheses after nan
+    auto take_word(const char c, const char lower) noexcept -> bool
+    {
+        if (paren_)
+        {
+            return last_ != ')' && (is_decimal_digit(c) || (lower >= 'a' && lower <= 'z') || c == '_' || c == ')');
+        }
+        if (word_[word_size_] != '\0')
+        {
+            const auto ok {lower == word_[word_size_]};
+            word_size_ += ok;
+            return ok;
+        }
+        if (word_[0] == 'i')
+        {
+            return false;
+        }
+        paren_ = c == '(' && !digit_;
+        digit_ = digit_ || is_decimal_digit(c);
+        return paren_ || is_decimal_digit(c);
+    }
+
+    auto take_numeric(const char c, const char lower) noexcept -> bool
+    {
+        if (separator_ != '\0' && last_ == separator_)
+        {
+            return false;
+        }
+        if (c == '+' || c == '-')
+        {
+            return last_ == '\0' || last_ == (hex_ ? 'p' : 'e');
+        }
+        if ((last_ == '\0' || last_ == '+' || last_ == '-') && !exponent_ && (lower == 'i' || lower == 'n' || lower == 's'))
+        {
+            word_ = lower == 'i' ? "infinity" : lower == 'n' ? "nan" : "snan";
+            word_size_ = 1U;
+            return true;
+        }
+        if (hex_ && !exponent_ && lower >= 'a' && lower <= 'f')
+        {
+            digit_ = true;
+            return true;
+        }
+        if (c == point_ || (separator_ != '\0' && c == separator_))
+        {
+            const auto ok {!point_seen_ && !exponent_ && (c == point_ || is_decimal_digit(last_))};
+            point_seen_ = point_seen_ || (ok && c == point_);
+            return ok;
+        }
+        if (lower == (hex_ ? 'p' : 'e') && !exponent_ && digit_ && exponent_allowed_)
+        {
+            exponent_ = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    const char* word_ {};
+    std::size_t word_size_ {};
+    char point_;
+    char separator_;
+    bool hex_;
+    bool exponent_allowed_;
+    char last_ {};
+    bool point_seen_ {};
+    bool exponent_ {};
+    bool digit_ {};
+    bool paren_ {};
+};
+
+// Removes the separators between the digits of the integer part, and tells if they are where num_put puts them
+inline auto remove_separators(char* text, std::size_t& size, const std::string& grouping, const char separator) noexcept -> bool
+{
+    const std::size_t start {text[0] == '-' || text[0] == '+' ? 1U : 0U};
+    auto integer_end {start};
+    std::size_t digits {};
+    while (integer_end < size && (is_decimal_digit(text[integer_end]) || text[integer_end] == separator))
+    {
+        digits += text[integer_end++] != separator;
+    }
+
+    // Check the groups from the right, as num_get does
+    std::size_t first_group {};
+    const auto expected {count_separators(grouping, digits, first_group)};
+    // A separator after a hex letter is never in the right place
+    auto grouping_ok {std::find(text + integer_end, text + size, separator) == text + size};
+    std::size_t separators {};
+    std::size_t group {};
+    for (auto i {integer_end}; i != start; --i)
+    {
+        if (text[i - 1U] != separator)
+        {
+            ++group;
+            continue;
+        }
+        grouping_ok = grouping_ok && group == group_size(grouping, separators, digits);
+        ++separators;
+        group = 0U;
+    }
+
+    size = static_cast<std::size_t>(std::remove(text, text + size, separator) - text);
+    return grouping_ok && (separators == 0U || separators == expected);
+}
+
+// The length of the characters of str that can belong to a number. Gives the separator if str has one
+// between digits of the integer part, else '\0', and the end of the integer part
+template <typename charT>
+auto number_length(const charT* str, const std::numpunct<char>& np, char& separator, std::size_t& integer_end) noexcept -> std::size_t
+{
+    using unsigned_type = std::make_unsigned_t<charT>;
+
+    const auto locale_sep {thousands_separator(np)};
+    const auto sep {static_cast<unsigned char>(locale_sep)};
+    const auto point {static_cast<unsigned char>(np.decimal_point())};
+    separator = '\0';
+
+    std::size_t i {};
+    while (str[i] == ' ' || (str[i] >= '\t' && str[i] <= '\r'))
+    {
+        ++i;
+    }
+    const auto number_start {i};
+    i += str[i] == '-' || str[i] == '+';
+
+    const auto start {i};
+    const auto skip_digits {[str, &i]() noexcept
+    {
+        while (str[i] >= '0' && str[i] <= '9')
+        {
+            ++i;
+        }
+    }};
+    skip_digits();
+
+    // A space ends the number, or a list such as "1 1" would read as 11 with no error
+    if (i != start && sep != 0U && sep != point && static_cast<unsigned_type>(str[i]) == sep && !is_space(locale_sep) &&
+        str[i + 1U] >= '0' && str[i + 1U] <= '9')
+    {
+        // The grouping is a string, so it is read only when the text can have a separator
+        const auto grouping {np.grouping()};
+        const auto grouped {!grouping.empty() && grouping[0] > 0 && grouping[0] != CHAR_MAX};
+        while (grouped && static_cast<unsigned_type>(str[i]) == sep && str[i + 1U] >= '0' && str[i + 1U] <= '9')
+        {
+            separator = locale_sep;
+            ++i;
+            skip_digits();
+        }
+    }
+    integer_end = i;
+
+    const auto has_point {point != 0U && static_cast<unsigned_type>(str[i]) == point};
+    if (i == start && !has_point)
+    {
+        // Only inf and nan are left. The scan ends with the word, so a loop over a long text stays linear
+        number_chars number {static_cast<char>(point), '\0', false, true};
+        i = number_start;
+        while (str[i] != '\0' && number.take(static_cast<unsigned_type>(str[i]) < 128U ? static_cast<char>(str[i]) : '\0'))
+        {
+            ++i;
+        }
+        return i;
+    }
+
+    // The parser finds the end of a number that needs no conversion, so the end of a short text is enough
+    BOOST_DECIMAL_IF_CONSTEXPR (std::is_same<charT, char>::value)
+    {
+        const auto text_end {separator == '\0' && point == '.' ? static_cast<const charT*>(std::memchr(str + i, '\0', 128U)) : nullptr};
+        if (text_end != nullptr)
+        {
+            return static_cast<std::size_t>(text_end - str);
+        }
+    }
+
+    if (has_point)
+    {
+        ++i;
+        skip_digits();
+    }
+    if (str[i] == 'e' || str[i] == 'E')
+    {
+        ++i;
+        i += str[i] == '-' || str[i] == '+';
+        skip_digits();
+    }
+
+    return i;
 }
 
 inline int convert_pointer_pair_to_local_locale(char* first, const char* last, const std::locale& loc) noexcept

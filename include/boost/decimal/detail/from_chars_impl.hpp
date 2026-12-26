@@ -29,9 +29,11 @@ namespace detail {
 #  pragma warning(disable:4127)
 #endif
 
-// With CheckOverflow, a finite number too large for the type gives result_out_of_range, and value keeps the result.
-// Underflow is not an error
-template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetDecimalType, bool CheckOverflow = false, bool Separators = false>
+// The finite numbers that give result_out_of_range. none: no number. overflow: those too large for the type,
+// and value gets the rounded result. all: also those that round to zero, and value does not change for either
+enum class range_check { none, overflow, all };
+
+template <BOOST_DECIMAL_DECIMAL_FLOATING_TYPE TargetDecimalType, range_check Check = range_check::none, bool Separators = false>
 BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_general_impl(const char* first, const char* last, TargetDecimalType& value, const chars_format fmt) noexcept -> from_chars_result
 {
     using significand_type = std::conditional_t<(std::numeric_limits<typename TargetDecimalType::significand_type>::digits >
@@ -91,9 +93,11 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_general_impl(const char* first, con
                             std::numeric_limits<TargetDecimalType>::infinity();
             r.ec = std::errc();
         }
-        else
+        else if (Check != range_check::all)
         {
             value = std::numeric_limits<TargetDecimalType>::signaling_NaN();
+            // A hex significand with too many digits has no rounded result, so it is not an overflow
+            r.ec = Check == range_check::overflow ? std::errc::invalid_argument : r.ec;
             errno = static_cast<int>(r.ec);
         }
     }
@@ -121,15 +125,28 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars_general_impl(const char* first, con
             }
         }
 
-        value = TargetDecimalType(significand, expval, sign);
+        const TargetDecimalType result(significand, expval, sign);
 
         // A directed rounding gives the largest finite value, and not infinity, for a value of 10^(emax + 1) or more
-        BOOST_DECIMAL_IF_CONSTEXPR (CheckOverflow)
+        BOOST_DECIMAL_IF_CONSTEXPR (Check != range_check::none)
         {
-            if (isinf(value) || (significand != 0U && detail::num_digits(significand) - 1 + expval > emax_v<TargetDecimalType>))
+            // With the most digits that significand_type can have, most exponents are far from both limits
+            constexpr int max_digits {std::numeric_limits<significand_type>::digits10 + 1};
+            if (BOOST_DECIMAL_UNLIKELY(expval < emin_v<TargetDecimalType> || expval > emax_v<TargetDecimalType> - max_digits))
             {
-                r.ec = std::errc::result_out_of_range;
+                // The compares, and not isinf, also find infinity with BOOST_DECIMAL_FAST_MATH
+                if (result == std::numeric_limits<TargetDecimalType>::infinity() || result == -std::numeric_limits<TargetDecimalType>::infinity() ||
+                    (significand != 0U && (detail::num_digits(significand) - 1 + expval > emax_v<TargetDecimalType> ||
+                    (Check == range_check::all && result == TargetDecimalType{0}))))
+                {
+                    r.ec = std::errc::result_out_of_range;
+                }
             }
+        }
+
+        if (Check != range_check::all || r)
+        {
+            value = result;
         }
     }
 

@@ -273,15 +273,6 @@ BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars(const char* first, const char* last
     return detail::from_chars_integer_impl<Integer, Unsigned_Integer>(first, last, value, base);
 }
 
-#ifdef BOOST_DECIMAL_HAS_INT128
-template <typename Integer>
-BOOST_DECIMAL_CUDA_CONSTEXPR from_chars_result from_chars128(const char* first, const char* last, Integer& value, int base = 10) noexcept
-{
-    using Unsigned_Integer = builtin_uint128_t;
-    return detail::from_chars_integer_impl<Integer, Unsigned_Integer>(first, last, value, base);
-}
-#endif
-
 BOOST_DECIMAL_CUDA_CONSTEXPR auto from_chars128(const char* first, const char* last, boost::int128::uint128_t& value, int base = 10) noexcept -> from_chars_result
 {
     return from_chars_integer_impl<boost::int128::uint128_t, boost::int128::uint128_t>(first, last, value, base);

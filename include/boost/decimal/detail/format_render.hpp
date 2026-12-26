@@ -78,7 +78,7 @@ constexpr auto format_alignment(const char_type c) -> format_align_option
 
 // Parses [[fill]align][sign][0][width][.precision][L][type][L] of std::format and {fmt} into spec, and
 // returns the iterator at the closing brace. An error throws Error, or without exceptions returns the
-// iterator at the bad character, so that the library reports the format string as invalid. Only a
+// iterator at or before the bad character, so that the library reports the format string as invalid. Only a
 // type that keeps the cohort of a value accepts a and A
 template <typename Error, typename CharT, typename Iterator>
 constexpr auto parse_format_spec(Iterator it, const Iterator end, format_spec<CharT>& spec, const bool keeps_cohort) -> Iterator
@@ -88,12 +88,13 @@ constexpr auto parse_format_spec(Iterator it, const Iterator end, format_spec<Ch
     const auto first {it};
     #endif
 
-    // A fill is any character in front of an alignment
+    // A fill is any character other than a brace in front of an alignment
     if (it != end)
     {
         auto next {it};
         ++next;
-        if (next != end && format_alignment(*next) != format_align_option::none)
+        if (next != end && *it != static_cast<char_type>('{') && *it != static_cast<char_type>('}') &&
+            format_alignment(*next) != format_align_option::none)
         {
             spec.fill = static_cast<CharT>(*it);
             spec.alignment = format_alignment(*next);
@@ -128,7 +129,16 @@ constexpr auto parse_format_spec(Iterator it, const Iterator end, format_spec<Ch
     if (it != end && *it == static_cast<char_type>('.'))
     {
         ++it;
+        const auto precision_first {it};
         spec.precision = parse_format_number(it, end, overflow);
+        if (it == precision_first)
+        {
+            #ifndef BOOST_DECIMAL_DISABLE_EXCEPTIONS
+            throw Error("The precision has no digits");
+            #else
+            return first;
+            #endif
+        }
     }
     if (overflow)
     {
